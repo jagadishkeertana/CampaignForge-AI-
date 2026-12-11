@@ -1,0 +1,27 @@
+"""Turns a raw campaign request into a validated CampaignBlueprint."""
+from campaignforge.llm.client import LLMClient, StructuredResult
+from campaignforge.schemas.blueprint import CampaignBlueprint
+
+SYSTEM_PROMPT = """You are a senior B2B marketing strategist. Convert the user's campaign \
+request into a campaign blueprint that follows the provided JSON schema exactly.
+
+Rules:
+- Create exactly one creative brief for each platform with a budget percent above 0, and none for the others.
+- If the user names specific platforms, give the others 0%. Budget percentages must add up to 100.
+- Use the budget and duration from the request. If either is missing, choose a sensible value and record it in "assumptions".
+- Do NOT invent product features, statistics, customer names, awards or prices. Keep claims generic unless the request states them.
+- Use a product name only if the request provides one.
+- "visual_prompt" describes a background image only: no text, letters, words or logos in the image.
+- Write in a confident, plain-English professional tone."""
+
+
+def generate_blueprint(
+    client: LLMClient, request: str, *, max_repairs: int = 2
+) -> StructuredResult[CampaignBlueprint]:
+    return client.generate_structured(
+        f"Campaign request:\n{request}",
+        CampaignBlueprint,
+        system=SYSTEM_PROMPT,
+        max_repairs=max_repairs,
+        label="blueprint",
+    )
