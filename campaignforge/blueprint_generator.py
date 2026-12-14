@@ -10,6 +10,8 @@ Rules:
 - If the user names specific platforms, give the others 0%. Budget percentages must add up to 100.
 - Use the budget and duration from the request. If either is missing, choose a sensible value and record it in "assumptions".
 - Do NOT invent product features, statistics, customer names, awards or prices. Keep claims generic unless the request states them.
+- Do NOT add event or offer details the request does not mention, such as speakers, Q and A sessions, attendees, agenda, free trials, discounts, dates or guarantees. Say less rather than invent.
+- The two rules above apply to every headline, primary_text and cta.
 - Use a product name only if the request provides one.
 - "visual_prompt" describes a background image only: no text, letters, words or logos in the image.
 - Write in a confident, plain-English professional tone."""

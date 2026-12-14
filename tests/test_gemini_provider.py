@@ -56,3 +56,14 @@ def test_model_prompt_and_config_are_passed_to_the_sdk():
     assert call["config"].system_instruction == "sys"
     assert call["config"].temperature == 0.2
     assert call["config"].max_output_tokens == 77
+
+
+def test_exposes_underlying_sdk_client():
+    sdk_client = SimpleNamespace(models=FakeModels([]))
+    provider = GeminiProvider(
+        api_key="unused",
+        model="test-model",
+        client=sdk_client,
+    )
+
+    assert provider.sdk_client is sdk_client

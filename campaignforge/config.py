@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     max_retries: int = Field(default=3, ge=0, le=10)
     request_timeout_s: float = Field(default=60.0, gt=0)
 
+    # Optional: real banner backgrounds via Cloudflare Workers AI (FLUX)
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: SecretStr | None = None
+
     def require_key(self, provider: Provider) -> str:
         """Return the raw key for a provider, or fail with an actionable message."""
         secret: SecretStr | None = getattr(self, f"{provider}_api_key")
@@ -35,6 +39,18 @@ class Settings(BaseSettings):
                 f"(see .env.example)."
             )
         return secret.get_secret_value()
+
+
+    def require_cloudflare(self) -> tuple[str, str]:
+        """Return (account id, API token) for FLUX images, or fail with a clear message."""
+        account = (self.cloudflare_account_id or "").strip()
+        token = self.cloudflare_api_token.get_secret_value().strip() if self.cloudflare_api_token else ""
+        if not account or not token:
+            raise ConfigError(
+                "Missing CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN. Add both to your "
+                ".env file (see .env.example), or use --images placeholder."
+            )
+        return account, token
 
 
 @lru_cache
