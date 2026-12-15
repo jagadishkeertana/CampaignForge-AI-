@@ -40,3 +40,14 @@ b2b saas marketing finance technology manufacturing logistics services business 
 company companies enterprise startup startups founders executives decision-makers makers
 linkedin instagram youtube
 """.split())
+
+# Extra ordinary words for an executive tone, used only by cited-claim copy (cited_copy.py).
+# Not added to VOCABULARY, so `--copy-mode strict` behaves exactly as before.
+# Never add claim or social-proof words here (reduce, improve, secure, results, customers ...).
+EXECUTIVE_WORDS = frozenset("""
+accountable accountability align aligned alignment beat beats board boardroom cadence
+commit commitment commitments decisive deserve deserves discipline drift earn execute
+execution executive leadership maintain measurable outcome outcomes own owns predictable
+quarter quarterly remove rigor risk risks strategic surprise surprises visibility
+visible win wins
+""".split())
