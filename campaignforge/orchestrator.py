@@ -2,6 +2,7 @@
 
 import csv
 import os
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ from campaignforge.blueprint_generator import generate_blueprint
 from campaignforge.llm.base import LLMError
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tool_types import ToolCall
+from campaignforge.rag.errors import RagError
+from campaignforge.rag.pipeline import BrandGrounder, Grounding
 from campaignforge.schemas.blueprint import CampaignBlueprint
 from campaignforge.tool_agent import run_agent
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, ImageProvider, build_banner_tool
@@ -29,9 +32,17 @@ RESEARCH_SYSTEM = (
     "prices. If the results are thin, say so. Answer with at most 5 short bullets."
 )
 NO_CITATIONS = (
-    "No product citations: brand-document retrieval (Pillar 3) is not built yet, so this "
+    "No product citations: brand-document grounding was not enabled for this run, so this "
     "copy contains no verified product claims. Review every sentence before use."
 )
+
+
+# "[Doc Name, Page X]" markers are review evidence for the copy deck, not post text.
+_CITATION = re.compile(r"[ \t]*\[[^\[\]\n]+, Page \d+\]")
+
+
+def strip_citations(text: str) -> str:
+    return _CITATION.sub("", text)
 
 
 class CampaignError(RuntimeError):
@@ -50,6 +61,7 @@ class CampaignResult:
     mode: str = "pipeline"
     agent_tool_calls: int = 0  # tool calls the model made itself
     fallback_steps: int = 0  # steps the code had to finish because the model did not
+    grounding: Grounding | None = None
 
 
 def _name(value: Any) -> str:
@@ -82,6 +94,35 @@ def _check_inputs(request, budget, days, max_posts, post_hour) -> str:
     if not 0 <= post_hour <= 23:
         raise CampaignError("post hour must be between 0 and 23")
     return request
+
+
+def apply_grounding(
+    grounder: BrandGrounder | None, client, blueprint: CampaignBlueprint, request: str,
+    brand_color: str, context: list[str] = (),
+) -> tuple[CampaignBlueprint, Grounding | None, str]:
+    """Replace the draft copy with verified copy, and apply the brand's accent colour."""
+    if grounder is None:
+        return blueprint, None, brand_color
+    try:
+        blueprint, grounding = grounder.ground(client, blueprint, request, list(context))
+    except RagError as exc:
+        raise CampaignError(str(exc)) from exc
+    if brand_color == DEFAULT_BRAND_COLOR and grounding.rules.accent_color:
+        brand_color = grounding.rules.accent_color
+    return blueprint, grounding, brand_color
+
+
+def _grounding_sections(grounding: Grounding) -> list[str]:
+    facts = [c for p in grounding.platforms.values() for c in p.claims]
+    lines = ["", "## Brand guidelines applied"]
+    lines += [f"- {r}" for r in grounding.rules.applied] or ["- none found"]
+    lines += ["", "## Product claims (quoted from brand documents)"]
+    lines += [f"- {c}" for c in dict.fromkeys(facts)] or ["- none: no verified claim is used"]
+    lines += ["", "## Sources used"]
+    lines += [f"- {s}" for s in grounding.sources] or ["- none"]
+    lines += ["", "## Excluded as unverified (NOT approved, do not publish)"]
+    lines += [f"- {e.where}: {e.text!r} ({e.reason})" for e in grounding.excluded] or ["- nothing"]
+    return lines
 
 
 def research(
@@ -120,7 +161,7 @@ def _posting_days(schedule_csv: Path) -> dict[str, list[int]]:
 
 def _post_args(brief, when: datetime, banner: str | None) -> dict[str, Any]:
     platform = _name(brief.platform)
-    parts = [brief.primary_text, brief.cta]
+    parts = [strip_citations(brief.primary_text), brief.cta]
     args: dict[str, Any] = {"platform": platform, "scheduled_at": when.isoformat()}
     if platform == "youtube":
         args["title"] = brief.headline[:100]
@@ -133,7 +174,8 @@ def _post_args(brief, when: datetime, banner: str | None) -> dict[str, Any]:
 
 
 def render_copy_deck(
-    blueprint, budget: dict[str, Any], banners, posts, notes, warnings, generated: str
+    blueprint, budget: dict[str, Any], banners, posts, notes, warnings, generated: str,
+    grounding: Grounding | None = None,
 ) -> str:
     split = blueprint.channel_split
     audience = blueprint.target_audience
@@ -176,11 +218,16 @@ def render_copy_deck(
     for brief in blueprint.creative_briefs:
         name = _name(brief.platform)
         banner = banners.get(name)
+        text = brief.primary_text.replace("\n", "\n  ")
+        extra = []
+        if grounding is not None and name in grounding.platforms:
+            extra = [f"- Description: {grounding.platforms[name].description}"]
         lines += [
             "",
             f"### {name.capitalize()}",
             f"- Headline: {brief.headline}",
-            f"- Text: {brief.primary_text}",
+            *extra,
+            f"- Text: {text}",
             f"- CTA: {brief.cta}",
             f"- Banner: {banner or 'NOT CREATED'}",
         ]
@@ -198,7 +245,10 @@ def render_copy_deck(
     lines += [f"- {a}" for a in blueprint.assumptions] or ["- none recorded"]
     if warnings:
         lines += ["", "## Warnings", *[f"- {w}" for w in warnings]]
-    lines += ["", "## Citations", NO_CITATIONS, ""]
+    if grounding is None:
+        lines += ["", "## Citations", NO_CITATIONS, ""]
+    else:
+        lines += [*_grounding_sections(grounding), ""]
     return "\n".join(lines)
 
 
@@ -220,6 +270,8 @@ def run_campaign(
     queue: PublishQueue | None = None,
     now: Callable[[], datetime] = utc_now,
     tz: tzinfo | None = None,
+    grounder: BrandGrounder | None = None,
+    context: list[str] = (),
 ) -> CampaignResult:
     request = _check_inputs(request, budget_usd, duration_days, max_posts_per_platform, post_hour)
     warnings: list[str] = []
@@ -227,7 +279,7 @@ def run_campaign(
     tz = tz or now().astimezone().tzinfo
 
     # 1. the blueprint (structured output from the model)
-    blueprint = generate_blueprint(client, request).parsed
+    blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
     update: dict[str, Any] = {}
     if budget_usd is not None:
         update["total_budget_usd"] = float(budget_usd)
@@ -239,10 +291,19 @@ def run_campaign(
     if not briefs:
         raise CampaignError("the blueprint has no creative briefs")
 
+    # 1b. brand RAG: only verified copy goes further
+    blueprint, grounding, brand_color = apply_grounding(
+        grounder, client, blueprint, request, brand_color, context)
+    briefs = list(blueprint.creative_briefs)
+    if grounding is not None:
+        warnings.extend(grounding.warnings)
+
     # 2. research (optional, never fatal)
     notes = research(client, blueprint, request, searcher) if do_research else ""
     if notes.startswith(("Research unavailable", "Research stopped")):
         warnings.append(notes)
+    if grounding is not None:
+        notes = grounding.filter_notes(notes)
 
     # 3. the tools, run directly: these steps are deterministic, so no model is needed
     registry = ToolRegistry()
@@ -311,6 +372,17 @@ def run_campaign(
     # 6. files for the person
     generated = now().astimezone(tz).strftime("%Y-%m-%d %H:%M")
     deck = output_dir / "copy_deck.md"
-    _write_text(deck, render_copy_deck(blueprint, budget.data, banners, posts, notes, warnings, generated))
+    _write_text(deck, render_copy_deck(
+        blueprint, budget.data, banners, posts, notes, warnings, generated, grounding))
     _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
-    return CampaignResult(blueprint, deck, schedule_csv, banners, posts, notes, warnings)
+    write_report(output_dir, grounding)
+    return CampaignResult(
+        blueprint, deck, schedule_csv, banners, posts, notes, warnings, grounding=grounding)
+
+
+def write_report(output_dir: Path, grounding: Grounding | None) -> None:
+    path = output_dir / "grounding_report.json"
+    if grounding is None:
+        discard(path)  # never leave an older run's evidence next to a new deck
+    else:
+        _write_text(path, grounding.to_json())

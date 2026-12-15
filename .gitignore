@@ -8,3 +8,6 @@ chroma_db/
 *.sqlite3
 .coverage
 htmlcov/
+*.bak
+campaignforge/pillar3_update/
+probe_embed.py

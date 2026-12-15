@@ -262,22 +262,13 @@ class PublishQueue:
         *,
         text: str,
         title: str | None = None,
+        banner_path: str | None = None,
     ) -> dict[str, Any]:
-        """Edit a queued post and require approval again."""
+        """Edit a queued post and require approval again. `banner_path` (optional) swaps
+        the banner; it must be a real image inside the banner folder."""
         text = text.strip()
         title = (title or "").strip() or None
-
-    
-    def edit(
-        self,
-        post_id: int,
-        *,
-        text: str,
-        title: str | None = None,
-    ) -> dict[str, Any]:
-        """Edit a queued post and require approval again."""
-        text = text.strip()
-        title = (title or "").strip() or None
+        banner = self._check_banner(banner_path) if banner_path else None
 
         def work(db: sqlite3.Connection) -> dict[str, Any]:
             row = db.execute(
@@ -292,15 +283,16 @@ class PublishQueue:
 
             self._check_text(row["platform"], text, title)
 
+            new_banner = banner or row["banner_path"]
             status = (
                 "needs_banner"
-                if not row["banner_path"] and row["platform"] in NEEDS_BANNER
+                if not new_banner and row["platform"] in NEEDS_BANNER
                 else "pending_approval"
             )
 
             db.execute(
-                "UPDATE posts SET title = ?, text = ?, status = ? WHERE id = ?",
-                (title, text, status, post_id),
+                "UPDATE posts SET title = ?, text = ?, status = ?, banner_path = ? WHERE id = ?",
+                (title, text, status, new_banner, post_id),
             )
 
             return self._reply(

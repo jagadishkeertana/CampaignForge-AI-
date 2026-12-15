@@ -28,8 +28,11 @@ from campaignforge.orchestrator import (
     _post_args,
     _posting_days,
     _write_text,
+    apply_grounding,
     render_copy_deck,
+    write_report,
 )
+from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.schemas.blueprint import CampaignBlueprint
 from campaignforge.tool_agent import run_agent
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, ImageProvider, build_banner_tool
@@ -83,6 +86,7 @@ class RunState:
     posts: dict[int, dict[str, Any]] = field(default_factory=dict)
     calls: Counter = field(default_factory=Counter)
     limits_on: bool = True  # call caps apply to the model, not to the fallback
+    brand_rules: list[str] = field(default_factory=list)  # "rule [Doc, Page X]"
 
     def count(self, key: str, limit: int) -> None:
         if not self.limits_on:
@@ -206,6 +210,8 @@ def build_request(request: str, st: RunState) -> str:
         "platforms": sorted(st.briefs),
         "briefs": {},
     }
+    if st.brand_rules:
+        facts["brand_rules"] = st.brand_rules
     for platform, brief in st.briefs.items():
         text, title = st.slot_text(platform)
         facts["briefs"][platform] = {
@@ -234,6 +240,8 @@ def run_campaign_agent(
     now: Callable[[], datetime] = utc_now,
     tz: tzinfo | None = None,
     max_iterations: int = MAX_AGENT_ITERATIONS,
+    grounder: BrandGrounder | None = None,
+    context: list[str] = (),
 ) -> CampaignResult:
     request = _check_inputs(request, budget_usd, duration_days, max_posts_per_platform, post_hour)
     if not 1 <= max_iterations <= MAX_AGENT_ITERATIONS:
@@ -243,7 +251,7 @@ def run_campaign_agent(
     tz = tz or now().astimezone().tzinfo
 
     # 1. the blueprint (structured output), exactly as in the pipeline mode
-    blueprint = generate_blueprint(client, request).parsed
+    blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
     update: dict[str, Any] = {}
     if budget_usd is not None:
         update["total_budget_usd"] = float(budget_usd)
@@ -253,11 +261,17 @@ def run_campaign_agent(
         blueprint = blueprint.model_copy(update=update)
     if not blueprint.creative_briefs:
         raise CampaignError("the blueprint has no creative briefs")
+    # 1b. brand RAG, before the agent sees any copy: its guards then enforce the verified text
+    blueprint, grounding, brand_color = apply_grounding(
+        grounder, client, blueprint, request, brand_color, context)
+    if grounding is not None:
+        warnings.extend(grounding.warnings)
     briefs = {_name(b.platform): b for b in blueprint.creative_briefs}
     st = RunState(
         blueprint, briefs, output_dir, brand_color,
         start_date or (now().astimezone(tz).date() + timedelta(days=1)),
         post_hour, tz, max_posts_per_platform,
+        brand_rules=list(grounding.rules.applied) if grounding else [],
     )
     registry = build_registry(
         st, do_research=do_research, searcher=searcher, image_provider=image_provider,
@@ -283,6 +297,9 @@ def run_campaign_agent(
         warnings.append(notes)
     elif not finished:
         notes = "Research stopped at its step limit; continuing without it."
+
+    if grounding is not None:
+        notes = grounding.filter_notes(notes)
 
     # 3. finish whatever the model skipped, with the same guarded tools
     st.limits_on = False
@@ -332,9 +349,11 @@ def run_campaign_agent(
         raise CampaignError("budget step failed: no budget result")
     generated = now().astimezone(tz).strftime("%Y-%m-%d %H:%M")
     deck = output_dir / "copy_deck.md"
-    _write_text(deck, render_copy_deck(blueprint, budget, st.banners, posts, notes, warnings, generated))
+    _write_text(deck, render_copy_deck(
+        blueprint, budget, st.banners, posts, notes, warnings, generated, grounding))
     _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
+    write_report(output_dir, grounding)
     return CampaignResult(
         blueprint, deck, Path(budget["schedule_csv"]), dict(st.banners), posts, notes, warnings,
-        mode="agent", agent_tool_calls=len(steps), fallback_steps=fallback,
+        mode="agent", agent_tool_calls=len(steps), fallback_steps=fallback, grounding=grounding,
     )

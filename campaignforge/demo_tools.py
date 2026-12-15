@@ -1,10 +1,10 @@
-"""Real Gemini check of the tool loop. Uses your API key."""
+"""Real-model check of the tool loop (DEFAULT_PROVIDER: gemini or anthropic). Uses your API key."""
 
 import sys
 from datetime import datetime
 
 from campaignforge.config import get_settings
-from campaignforge.llm.gemini_tools import GeminiToolProvider
+from campaignforge.llm.factory import build_tool_provider
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.tool_agent import run_agent
 from campaignforge.tools.budget import build_budget_tool
@@ -26,11 +26,8 @@ DEFAULT_REQUEST = (
 
 def main() -> None:
     settings = get_settings()
-    provider = GeminiToolProvider(
-        api_key=settings.require_key("gemini"),
-        model=settings.gemini_model,
-        timeout_s=settings.request_timeout_s,
-    )
+    provider = build_tool_provider(settings)
+    print(f"model: {provider.name} / {provider.model}")
     client = ToolLLMClient(provider, max_retries=settings.max_retries)
     registry = ToolRegistry()
     registry.register(build_budget_tool())

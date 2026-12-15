@@ -24,6 +24,14 @@ PRICES: dict[tuple[str, str], ModelPrice] = {
             "confirm at https://ai.google.dev/gemini-api/docs/pricing"
         ),
     ),
+    ("anthropic", "claude-sonnet-5-5"): ModelPrice(
+        input_per_million=2.00,
+        output_per_million=10.00,
+        source=(
+            "platform.claude.com/docs/en/models/sonnet-5-5/overview, checked 2026-12-15. "
+            "Cache writes/reads are billed differently; this table prices them as input."
+        ),
+    ),
 }
 
 

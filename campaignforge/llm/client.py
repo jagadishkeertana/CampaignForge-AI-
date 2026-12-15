@@ -14,7 +14,6 @@ from campaignforge.llm.base import (
     LLMTransientError,
     LLMValidationError,
 )
-from campaignforge.llm.gemini_provider import GeminiProvider
 from campaignforge.llm.pricing import PRICES, ModelPrice, estimate_cost
 from campaignforge.llm.tracker import CostTracker
 from campaignforge.llm.types import LLMResponse, Usage
@@ -188,16 +187,9 @@ class LLMClient:
 def build_client(
     settings: Settings | None = None, tracker: CostTracker | None = None
 ) -> LLMClient:
-    """Create the client for settings.default_provider."""
+    """Create the client for settings.default_provider (gemini or anthropic)."""
+    from campaignforge.llm.factory import build_tool_provider  # avoids an import cycle
+
     settings = settings or get_settings()
-    if settings.default_provider == "gemini":
-        provider = GeminiProvider(
-            api_key=settings.require_key("gemini"),
-            model=settings.gemini_model,
-            timeout_s=settings.request_timeout_s,
-        )
-        return LLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
-    raise LLMError(
-        f"Provider '{settings.default_provider}' is not implemented yet "
-        f"(only 'gemini' so far)."
-    )
+    provider = build_tool_provider(settings)
+    return LLMClient(provider, max_retries=settings.max_retries, tracker=tracker)

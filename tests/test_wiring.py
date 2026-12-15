@@ -7,7 +7,7 @@ import pytest
 
 from campaignforge import run_campaign as cli
 from campaignforge.config import ConfigError, Settings
-from campaignforge.orchestrator import CampaignResult
+from campaignforge.orchestrator import CampaignError, CampaignResult
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint
 from campaignforge.tools.banner import BANNER_SIZES
 
@@ -148,3 +148,22 @@ def test_cli_mode_selects_the_runner(monkeypatch):
     assert used == ["agent", "pipeline"]
     with pytest.raises(SystemExit):
         cli.main(["--mode", "nope", "hello"])
+
+
+def test_cli_provider_flag_selects_claude(monkeypatch, capsys):
+    seen = {}
+
+    def fake(client, request, **kwargs):
+        seen["provider"] = client._provider.name
+        raise CampaignError("stop here")
+
+    settings = Settings(_env_file=None, gemini_api_key="g", anthropic_api_key="a")
+    assert run_cli(monkeypatch, ["--provider", "anthropic", "hello"], settings, fake) == 1
+    assert seen["provider"] == "anthropic"
+
+
+def test_cli_claude_without_key_is_a_clear_error(monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_API_KEY", raising=False)
+    assert run_cli(monkeypatch, ["--provider", "anthropic", "hello"]) == 1
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err

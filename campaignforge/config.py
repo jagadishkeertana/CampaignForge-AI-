@@ -2,7 +2,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Provider = Literal["gemini", "openai", "anthropic"]
@@ -14,15 +14,21 @@ class ConfigError(RuntimeError):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True
     )
 
     gemini_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
-    anthropic_api_key: SecretStr | None = None
+    # Claude key: ANTHROPIC_API_KEY (the SDK's standard name) or CLAUDE_API_KEY.
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("ANTHROPIC_API_KEY", "CLAUDE_API_KEY")
+    )
 
     default_provider: Provider = "gemini"
     gemini_model: str = "gemini-3.5-flash-lite"
+    anthropic_model: str = "claude-sonnet-5-5"
+    # Claude needs an explicit output cap; adaptive thinking tokens count toward it.
+    anthropic_max_tokens: int = Field(default=16000, ge=1024, le=128000)
     max_retries: int = Field(default=3, ge=0, le=10)
     request_timeout_s: float = Field(default=60.0, gt=0)
 

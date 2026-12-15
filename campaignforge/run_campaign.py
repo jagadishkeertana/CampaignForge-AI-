@@ -7,11 +7,16 @@ from pathlib import Path
 
 from campaignforge.config import ConfigError, get_settings
 from campaignforge.llm.base import LLMError
-from campaignforge.llm.gemini_tools import GeminiToolProvider
+from campaignforge.llm.factory import PROVIDERS, build_embedder, build_tool_provider
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tracker import CostTracker
+from campaignforge.memory.long_term import DEFAULT_PATH as MEMORY_PATH
+from campaignforge.memory.long_term import BrandMemory, MemoryError_
+from campaignforge.memory.short_term import DEFAULT_DIR as SESSIONS_DIR
+from campaignforge.memory.short_term import CampaignRef, ConversationMemory
 from campaignforge.campaign_agent import run_campaign_agent
 from campaignforge.orchestrator import CampaignError, run_campaign
+from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.tools.banner import (
     DEFAULT_BRAND_COLOR,
     CloudflareFluxProvider,
@@ -28,6 +33,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--mode", choices=["agent", "pipeline"], default="agent",
         help="agent: the model calls all four tools (default); pipeline: fixed code steps",
     )
+    parser.add_argument(
+        "--provider", choices=PROVIDERS, default=None,
+        help="LLM that writes the campaign (default: DEFAULT_PROVIDER in .env)",
+    )
     parser.add_argument("--no-research", action="store_true", help="skip web search")
     parser.add_argument("--images", choices=["placeholder", "flux"], default="placeholder")
     parser.add_argument("--logo", type=Path, help="logo image for the watermark")
@@ -36,6 +45,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--start-date", type=date.fromisoformat, help="YYYY-MM-DD (default: tomorrow)")
     parser.add_argument("--max-posts", type=int, default=3, help="posts queued per platform")
     parser.add_argument("--post-hour", type=int, default=10, help="local hour, 0-23")
+    parser.add_argument("--docs", type=Path, default=Path("data/brand_docs"), help="brand PDF folder")
+    parser.add_argument("--rag-index", type=Path, default=Path("outputs/rag/index.npz"))
+    parser.add_argument("--memory", type=Path, default=MEMORY_PATH,
+                        help="brand memory database (saved brand rules)")
+    parser.add_argument("--no-memory", action="store_true", help="ignore saved brand rules")
+    parser.add_argument("--session", help="name of a conversation to continue, e.g. launch1")
+    parser.add_argument("--sessions-dir", type=Path, default=SESSIONS_DIR)
+    parser.add_argument("--require-rag", action="store_true",
+                        help="stop instead of writing claim-free copy when no facts are available")
     return parser.parse_args(argv)
 
 
@@ -49,6 +67,24 @@ def image_provider(choice: str, settings):
         raise CampaignError(str(exc)) from exc
 
 
+def review_command(output_dir: Path) -> str:
+    """The exact review command for this run's queue (it lives in the output folder)."""
+    if Path(output_dir) == Path("outputs"):
+        return "python -m campaignforge.review"
+    return f"python -m campaignforge.review --output-dir {output_dir}"
+
+
+def describe(result) -> str:
+    """What this run produced, in one line, for the session's short-term memory."""
+    bp = result.blueprint
+    parts = [f"Created '{bp.campaign_name}' ({bp.duration_days} days, ${bp.total_budget_usd:,.0f})"]
+    for brief in bp.creative_briefs:
+        parts.append(f"{brief.platform.value}: headline '{brief.headline}', CTA '{brief.cta}'"
+                     + (", banner made" if brief.platform.value in result.banners else ", no banner"))
+    parts.append(f"{len(result.posts)} posts queued for approval")
+    return "; ".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to a narrow encoding
@@ -59,16 +95,25 @@ def main(argv: list[str] | None = None) -> int:
             raise CampaignError(f"logo not found: {args.logo}")
         settings = get_settings()
         tracker = CostTracker()
-        provider = GeminiToolProvider(
-            api_key=settings.require_key("gemini"),
-            model=settings.gemini_model,
-            timeout_s=settings.request_timeout_s,
-        )
+        provider = build_tool_provider(settings, args.provider)
         client = ToolLLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
         runner = run_campaign_agent if args.mode == "agent" else run_campaign
+        memory = None if args.no_memory else BrandMemory(args.memory)
+        request = " ".join(args.request)
+        extra = {}
+        conversation = None
+        if args.session:
+            conversation = ConversationMemory(args.session, args.sessions_dir, client=client)
+            extra["context"] = conversation.context()  # earlier turns, not this request
+            conversation.add("user", request)
+        grounder = BrandGrounder(
+            args.rag_index, build_embedder(settings, provider),
+            docs_dir=args.docs, require_claims=args.require_rag, memory=memory,
+            tone_overrides=conversation.state.tone if conversation else None,
+        )
         result = runner(
             client,
-            " ".join(args.request),
+            request,
             output_dir=args.output_dir,
             budget_usd=args.budget,
             duration_days=args.days,
@@ -79,13 +124,23 @@ def main(argv: list[str] | None = None) -> int:
             image_provider=image_provider(args.images, settings),
             logo_path=args.logo,
             brand_color=args.brand_color,
+            grounder=grounder,
+            **extra,
         )
-    except (CampaignError, ConfigError, LLMError, ValueError) as exc:
+        if conversation is not None:
+            conversation.add("assistant", describe(result))
+            conversation.set_campaign(CampaignRef(
+                request=request, output_dir=str(args.output_dir),
+                platforms=[b.platform.value for b in result.blueprint.creative_briefs],
+                post_ids=[p["post_id"] for p in result.posts],
+                research_notes=(getattr(result, "research_notes", "") or "")[:4000]))
+    except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     bp = result.blueprint
-    print(f"\nCampaign: {bp.campaign_name}")
+    print(f"\nModel: {provider.name} / {provider.model}")
+    print(f"Campaign: {bp.campaign_name}")
     print(f"Budget: ${bp.total_budget_usd:,.2f} over {bp.duration_days} days "
           "(from the request or the model: check the copy deck assumptions)")
     print(f"Copy deck: {result.copy_deck}\nSchedule:  {result.schedule_csv}")
@@ -94,6 +149,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Posts queued for your approval: {len(result.posts)}")
     if result.mode == "agent":
         print(f"Agent tool calls: {result.agent_tool_calls}; steps finished by code instead: {result.fallback_steps}")
+    if result.grounding is not None:
+        cited = sum(len(p.claims) for p in result.grounding.platforms.values())
+        print(f"Cited product claims in copy: {cited}; excluded as unverified: "
+              f"{len(result.grounding.excluded)} (see the copy deck)")
+    if conversation is not None:
+        print(f"Session: {args.session} ({conversation.path})")
+        for note in conversation.warnings:
+            print(f"WARNING: {note}")
     for warning in result.warnings:
         print(f"WARNING: {warning}")
     s = tracker.summary()
@@ -103,7 +166,10 @@ def main(argv: list[str] | None = None) -> int:
     cost = f"${s.cost_usd:.6f}" if s.cost_complete else f"${s.cost_usd:.6f}+ (some prices unknown)"
     print(f"equivalent cost: {cost}")
     print(f"total latency  : {s.latency_s:.2f}s, retries: {s.retries}")
-    print("\nNext: python -m campaignforge.review   (then approve ID, then dispatch)")
+    if conversation is not None:
+        print(f"Change it later: python -m campaignforge.revise --session {args.session} "
+              '"Make the LinkedIn tone more executive and regenerate the banner"')
+    print(f"\nNext: {review_command(args.output_dir)}   (then approve ID, then dispatch)")
     return 0
 
 
