@@ -1,0 +1,8 @@
+# Never convert line endings inside these files (Git treated ReportLab PDFs as text).
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.npz binary
+*.db binary
+*.sqlite3 binary
