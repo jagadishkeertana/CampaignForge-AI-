@@ -320,10 +320,11 @@ def test_rejected_tone_wording_is_reported_not_passed_off_as_a_change(world, cap
     import campaignforge.llm.factory as factory
     factory.build_tool_provider = lambda *a: strict
     cli.build_tool_provider = lambda *a: strict
-    assert cli.main(["--mode", "pipeline", "--no-research", "--session", "s5",
+    assert cli.main(["--mode", "pipeline", "--no-research", "--session", "s5", "--copy-mode", "strict",
                      "--output-dir", str(world.out), *world.common, REQUEST]) == 0
     capsys.readouterr()
-    assert revise_cli.main(["--session", "s5", *world.common, "Make the LinkedIn tone more executive"]) == 0
+    assert revise_cli.main(["--session", "s5", "--copy-mode", "strict", *world.common,
+                            "Make the LinkedIn tone more executive"]) == 0
     out = capsys.readouterr().out
     assert "failed the copy checks" in out and "Lead with clearer decisions" in out
     deck = (world.out / "copy_deck.md").read_text("utf-8")

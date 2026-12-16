@@ -104,9 +104,12 @@ def _words(text: str) -> set[str]:
 
 
 def _known(word: str, allowed: frozenset[str] | set[str]) -> bool:
+    """In `allowed` as written, without a plural s, or as the plural of an allowed word
+    ("approval" is known when "approvals" is allowed)."""
+    def one(w: str) -> bool:
+        return w in allowed or _stem(w) in allowed or f"{w}s" in allowed
     parts = [word, *word.split("-")] if "-" in word else [word]
-    return word in allowed or _stem(word) in allowed or all(
-        p in allowed or _stem(p) in allowed for p in parts[1:] or parts)
+    return one(word) or all(one(p) for p in parts[1:] or parts)
 
 
 def _sentences(text: str) -> list[str]:
@@ -247,6 +250,11 @@ class CopyChecker:
         self._doc_only = frozenset(
             t for t in doc_terms
             if not _known(t, self._general) and not t.isdigit() and not _NEGATIONS.fullmatch(t))
+
+    @property
+    def blocked(self) -> frozenset[str]:
+        """Single-word product names after dropping ordinary words and negations."""
+        return self._blocked
 
     @property
     def usable(self) -> list[Fact]:

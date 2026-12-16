@@ -191,19 +191,23 @@ def revise_campaign(
             if rejected:
                 warnings.append(
                     f"{platform}: {len(rejected)} rewritten line(s) failed the copy checks and were "
-                    "replaced by safe defaults (see 'Excluded as unverified' in the copy deck): "
+                    + ("replaced by safe defaults" if grounding.copy_mode == "strict"
+                       else "dropped after one rewrite")
+                    + " (see 'Excluded as unverified' in the copy deck): "
                     + "; ".join(f"{e.text!r} ({e.reason})" for e in rejected[:3]))
             before, after = old[platform], new[platform]
             if (before.headline, before.primary_text, before.cta) == (after.headline, after.primary_text, after.cta):
-                warnings.append(f"{platform}: the rewrite produced the same copy (the strict copy "
-                                "rules leave little room); nothing changed.")
+                why = (" (the strict copy rules leave little room)"
+                       if grounding.copy_mode == "strict" else "")
+                warnings.append(f"{platform}: the rewrite produced the same copy{why}; nothing changed.")
             else:
                 changes.append(f"{platform} headline: {before.headline!r} -> {after.headline!r}")
         # keep the other platforms' evidence in the deck
         for platform, claims in previous.get("claims_by_platform", {}).items():
             if platform not in plan.platforms:
                 grounding.platforms[platform] = PlatformGrounding(
-                    previous.get("descriptions_by_platform", {}).get(platform, ""), claims)
+                    previous.get("descriptions_by_platform", {}).get(platform, ""), claims,
+                    list(previous.get("cited_lines_by_platform", {}).get(platform, [])))
         warnings += grounding.warnings
         if grounding.rules.accent_color and brand_color == DEFAULT_BRAND_COLOR:
             brand_color = grounding.rules.accent_color
@@ -339,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rag-index", type=Path, default=Path("outputs/rag/index.npz"))
     parser.add_argument("--memory", type=Path, default=DEFAULT_PATH)
     parser.add_argument("--no-memory", action="store_true")
+    parser.add_argument("--copy-mode", choices=["strict", "cited"], default="cited")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -350,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         memory = None if args.no_memory else BrandMemory(args.memory)
         conversation = ConversationMemory(args.session, args.sessions_dir, client=client)
         grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider),
-                                 docs_dir=args.docs, memory=memory)
+                                 docs_dir=args.docs, memory=memory, copy_mode=args.copy_mode)
         result = revise_campaign(
             client, conversation, " ".join(args.instruction), grounder=grounder,
             image_provider=make_images(args.images, settings), logo_path=args.logo,

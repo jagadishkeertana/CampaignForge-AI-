@@ -52,6 +52,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-memory", action="store_true", help="ignore saved brand rules")
     parser.add_argument("--session", help="name of a conversation to continue, e.g. launch1")
     parser.add_argument("--sessions-dir", type=Path, default=SESSIONS_DIR)
+    parser.add_argument("--copy-mode", choices=["strict", "cited"], default="cited",
+                        help="cited (default): natural copy, product sentences cite facts and are "
+                             "checked against them; strict: questions and calls to action only")
     parser.add_argument("--require-rag", action="store_true",
                         help="stop instead of writing claim-free copy when no facts are available")
     return parser.parse_args(argv)
@@ -85,6 +88,19 @@ def describe(result) -> str:
     return "; ".join(parts)
 
 
+def claims_summary(grounding) -> str:
+    """One line for the console. Strict mode keeps its original wording."""
+    platforms = grounding.platforms.values()
+    verbatim = sum(len(p.claims) for p in platforms)
+    if grounding.copy_mode != "cited":
+        return (f"Cited product claims in copy: {verbatim}; excluded as unverified: "
+                f"{len(grounding.excluded)} (see the copy deck)")
+    lines = sum(len(p.cited) for p in platforms)
+    return (f"Cited product claims in copy: {lines + verbatim} ({lines} cited line(s), "
+            f"{verbatim} verbatim fact(s)); excluded as unverified: {len(grounding.excluded)}; "
+            f"replaced blueprint drafts: {len(grounding.replaced)} (see the copy deck)")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to a narrow encoding
@@ -110,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             args.rag_index, build_embedder(settings, provider),
             docs_dir=args.docs, require_claims=args.require_rag, memory=memory,
             tone_overrides=conversation.state.tone if conversation else None,
+            copy_mode=args.copy_mode,
         )
         result = runner(
             client,
@@ -150,9 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     if result.mode == "agent":
         print(f"Agent tool calls: {result.agent_tool_calls}; steps finished by code instead: {result.fallback_steps}")
     if result.grounding is not None:
-        cited = sum(len(p.claims) for p in result.grounding.platforms.values())
-        print(f"Cited product claims in copy: {cited}; excluded as unverified: "
-              f"{len(result.grounding.excluded)} (see the copy deck)")
+        print(claims_summary(result.grounding))
     if conversation is not None:
         print(f"Session: {args.session} ({conversation.path})")
         for note in conversation.warnings:

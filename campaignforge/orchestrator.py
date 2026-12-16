@@ -112,16 +112,39 @@ def apply_grounding(
     return blueprint, grounding, brand_color
 
 
+CITED_SECTION = "Cited lines and their verbatim sources (check each pair before approving)"
+
+
 def _grounding_sections(grounding: Grounding) -> list[str]:
     facts = [c for p in grounding.platforms.values() for c in p.claims]
     lines = ["", "## Brand guidelines applied"]
     lines += [f"- {r}" for r in grounding.rules.applied] or ["- none found"]
+    cited = [(name, c) for name, p in grounding.platforms.items() for c in p.cited]
     lines += ["", "## Product claims (quoted from brand documents)"]
-    lines += [f"- {c}" for c in dict.fromkeys(facts)] or ["- none: no verified claim is used"]
+    if grounding.copy_mode == "cited":
+        lines += [f"- {c}" for c in dict.fromkeys(facts)]
+        lines.append(f"- {len(cited)} cited line(s): see '{CITED_SECTION}' below"
+                     if cited else "- none: no cited line passed the checks")
+    else:
+        lines += [f"- {c}" for c in dict.fromkeys(facts)] or ["- none: no verified claim is used"]
+    if cited:  # cited mode only, so strict decks keep their exact layout
+        lines += ["", f"## {CITED_SECTION}"]
+        for name, c in cited:
+            lines.append(f"- {name}: {c['text']}")
+            lines += [f"  - Source: \"{src}\"" for src in c["sources"]]
     lines += ["", "## Sources used"]
     lines += [f"- {s}" for s in grounding.sources] or ["- none"]
     lines += ["", "## Excluded as unverified (NOT approved, do not publish)"]
     lines += [f"- {e.where}: {e.text!r} ({e.reason})" for e in grounding.excluded] or ["- nothing"]
+    if grounding.copy_mode == "cited":
+        lines += ["", "## Replaced blueprint drafts (not used)"]
+        lines += [f"- {e.where}: {e.text!r} ({e.reason})" for e in grounding.replaced] or ["- nothing"]
+    if grounding.retry.get("retried"):
+        first = grounding.retry.get("first_attempt_rejections", [])
+        lines += ["", f"## Writer retry: {len(first)} line(s) rejected on the first attempt"]
+        lines += [f"- {r['platform']} {r['field']}: {r['text']!r} ({r['reason']})" for r in first]
+        if not grounding.retry.get("rewrite_used"):
+            lines.append("- The rewrite failed; the first copy was kept without its rejected lines.")
     return lines
 
 
@@ -222,6 +245,9 @@ def render_copy_deck(
         extra = []
         if grounding is not None and name in grounding.platforms:
             extra = [f"- Description: {grounding.platforms[name].description}"]
+            for c in grounding.platforms[name].cited:
+                extra.append(f"- Cited line: {c['text']}")
+                extra += [f"  - Verbatim source: \"{src}\"" for src in c["sources"]]
         lines += [
             "",
             f"### {name.capitalize()}",
