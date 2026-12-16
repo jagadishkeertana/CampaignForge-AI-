@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass, field
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from .errors import IndexStoreError, RagError
 from .facts import (BRAND, FACTS, PLAYBOOK, BrandRules, Fact, blocked_names, doc_kind,
                     extract_facts, parse_brand_rules,
                     restricted_pages)
-from .ingest import load_folder
+from .ingest import load_folder, split_sentences
 from .screen import has_emoji, normalise_copy, screen, strip_emoji
 from .store import HybridIndex
 from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
@@ -145,11 +146,15 @@ class PlatformGrounding:
     cited: list[dict[str, Any]] = field(default_factory=list)
 
 
+_IDENTITY = re.compile(r"^((?:[A-Z][\w-]*\s){0,3}[A-Z][\w-]*) is an? ")  # "Zentrova Flow is a ..."
+
+
 @dataclass
 class Grounding:
     enabled_claims: bool = False
     degraded: bool = False
     facts: list[Fact] = field(default_factory=list)
+    anchor: Fact | None = None  # the product-identity fact (ensure_product_line only)
     rules: BrandRules = field(default_factory=BrandRules)
     guidance: list[str] = field(default_factory=list)
     platforms: dict[str, PlatformGrounding] = field(default_factory=dict)
@@ -247,11 +252,21 @@ class BrandGrounder:
         memory=None,
         tone_overrides: dict[str, str] | None = None,
         copy_mode: str = "strict",
+        screen_pain_points: bool = True,
+        ensure_product_line: bool = False,
     ) -> None:
         """`memory`: a BrandMemory (Pillar 4). Its saved rules override document rules.
         `copy_mode`: "strict" (questions and calls to action from an approved vocabulary,
         facts appended verbatim) or "cited" (natural sentences; product sentences cite fact
-        ids and are checked against them). The command lines default to "cited"."""
+        ids and are checked against them). The command lines default to "cited".
+        `screen_pain_points`: False skips the claim-word screen for audience pain points (they
+        describe the audience's problem, not the product; brand banned words still apply).
+        The Week 2 studio sets it, because its critic checks pain points for implied
+        capabilities instead. Week 1 keeps the screen: it has no such check.
+        `ensure_product_line`: every platform keeps at least one cited product line. A post
+        that ends with none gets the anchor fact: the product-identity fact retrieved by a
+        product-name query (not the request). Off in Week 1, where a request may be about
+        another product; the studio turns it on."""
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
         if copy_mode not in COPY_MODES:
@@ -261,6 +276,13 @@ class BrandGrounder:
         self._docs_dir, self._require, self._top_k = docs_dir, require_claims, top_k
         self._memory = memory
         self._tone_overrides = dict(tone_overrides or {})  # session decisions (Pillar 4)
+        self.screen_pain_points = screen_pain_points
+        self.ensure_product_line = ensure_product_line
+
+    @property
+    def index_path(self) -> Path:
+        """The hybrid index file (read-only; the studio reads its chunks without embedding)."""
+        return self._index_path
 
     def _apply_memory(self, result: "Grounding") -> None:
         if self._memory is None:
@@ -335,10 +357,42 @@ class BrandGrounder:
                 result.facts = extract_facts(index.chunks, [h.chunk.chunk_id for h in found.hits])
             else:
                 result.guidance = [f"{h.chunk.text} {h.chunk.citation}" for h in found.hits]
+        if self.ensure_product_line:
+            self._find_anchor(index, result)
         if result.degraded:
             result.warnings.append("Vector search was unavailable; keyword search only was used.")
         result.enabled_claims = any(not f.negated for f in result.facts)
         return result
+
+    def _find_anchor(self, index: HybridIndex, result: Grounding) -> None:
+        """The product-identity fact ("<Product> is a ..."), found by a product-name query.
+
+        The product name is the commonest subject of "<Name> is a/an" in the fact documents;
+        nothing is assumed when there is none (result.anchor stays None)."""
+        subjects = Counter(
+            m[1] for c in index.chunks if doc_kind(c.doc_name) == FACTS
+            for sentence in split_sentences(c.text)
+            if (m := _IDENTITY.match(sentence)))
+        part = index.subset(lambda c: doc_kind(c.doc_name) == FACTS)
+        if not subjects or part is None:
+            return
+        product = subjects.most_common(1)[0][0]
+        try:
+            found = part.search(product, self._embedder, top_k=self._top_k)
+        except RagError as exc:
+            result.warnings.append(f"Product-identity fact not retrieved ({exc}).")
+            return
+        facts = [f for f in extract_facts(index.chunks, [h.chunk.chunk_id for h in found.hits])
+                 if not f.negated and product.casefold() in f.text.casefold()]
+        identity = [f for f in facts if _IDENTITY.match(f.text) and _IDENTITY.match(f.text)[1] == product]
+        anchor = (identity or facts or [None])[0]
+        if anchor is None:
+            return
+        same = next((f for f in result.facts if f.text == anchor.text), None)
+        if same is None:  # keep fact ids positional and unique; ranked last for the writer
+            same = replace(anchor, fact_id=f"F{len(result.facts) + 1}")
+            result.facts.append(same)
+        result.anchor = same
 
     # ---- writing and verification ---------------------------------------------------
     def _write(self, client, blueprint, request, result: Grounding,
@@ -596,6 +650,8 @@ class BrandGrounder:
             length += len(fact.render()) + 1
         if claims:
             lines.append("\n".join(claims))
+        if self.ensure_product_line and not cited_shown and not claims:
+            self._add_anchor(name, result, checker, lines, cited_shown, claims)
 
         limit = rules.max_hashtags.get(name, 5)
         tags: list[str] = []
@@ -622,6 +678,41 @@ class BrandGrounder:
             description = end_sentence(description)
         result.platforms[name] = PlatformGrounding(description, claims, cited_shown)
         return {"headline": headline, "primary_text": "\n\n".join(lines), "cta": cta}
+
+    @staticmethod
+    def _add_anchor(name: str, result: Grounding, checker: CopyChecker | None, lines: list[str],
+                    cited_shown: list[dict[str, Any]], claims: list[str]) -> None:
+        """A post with no cited product line gets the anchor fact, verbatim, through the same
+        checks as a written line. Without an anchor nothing is invented: a warning only."""
+        anchor = result.anchor
+        if anchor is None:
+            result.warnings.append(f"{name}: the post has no cited product line, and the brand documents "
+                                   "have no product-identity fact to add; nothing was invented.")
+            return
+        from campaignforge.memory.apply import banned_in
+        word = banned_in(anchor.text, result.rules.banned_words)
+        if word:
+            result.warnings.append(f"{name}: the product-identity fact uses the banned word {word!r}; "
+                                   "the post has no cited product line.")
+            return
+        if checker is not None:
+            # A fact can be two sentences ("X is a ... teams. It connects to ..."), and a cited
+            # line is one sentence: then the first one, still checked against the whole fact.
+            for text in dict.fromkeys([anchor.text, split_sentences(anchor.text)[0]]):
+                line = checker.check(CitedLine(text=text, fact_ids=[anchor.fact_id]))
+                if line.ok:
+                    break
+            if not line.ok:
+                result.warnings.append(f"{name}: the product-identity fact did not pass the copy checks "
+                                       f"({line.reason}); the post has no cited product line.")
+                return
+            cited_shown.append({"text": line.render(), "sources": list(line.sources)})
+            lines.append(line.render())
+        else:  # strict mode: facts are appended verbatim with their citation
+            claims.append(anchor.render())
+            lines.append(anchor.render())
+        result.warnings.append(f"{name}: no cited product line was written; the product-identity fact "
+                               f"was added ({anchor.citation}).")
 
     def _clean_metadata(self, data: dict[str, Any], result: Grounding,
                         checker: CopyChecker | None = None) -> None:
@@ -650,7 +741,16 @@ class BrandGrounder:
             result.exclude("campaign name", data["campaign_name"], "replaced by a neutral name")
             data["campaign_name"] = name
         audience = data["target_audience"]
-        audience["pain_points"] = [p for p in audience["pain_points"] if ok("pain point", p)] or ["Not specified"]
+        def pain_ok(text: str) -> bool:
+            if self.screen_pain_points:
+                return ok("pain point", text)
+            from campaignforge.memory.apply import banned_in
+            word = banned_in(text, result.rules.banned_words)
+            if word:
+                record("pain point", text, f"uses a banned word: {word!r}")
+            return word is None
+
+        audience["pain_points"] = [p for p in audience["pain_points"] if pain_ok(p)] or ["Not specified"]
         for key, fallback in (("persona", "Business decision makers"), ("industry", "Not specified")):
             if not ok(key, audience[key]):
                 audience[key] = fallback

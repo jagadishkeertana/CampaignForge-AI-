@@ -1,0 +1,643 @@
+"""Pillar 5: Plan -> Create -> Critique -> Revise, as a LangGraph supervisor graph.
+
+    START -> director --(route)--> copywriter | researcher | designer | strategist_qa | assemble
+                ^                        |            |           |             |
+                +------------------------+------------+-----------+-------------+ (every worker reports back)
+    director --(done / nothing left)--> END
+
+* director (Campaign Planner / Creative Director): makes the blueprint and the plan on its first
+  call, then picks the next node with decide(state), a pure function (unit-testable without
+  LangGraph). After QA it starts a revision round for the platforms that scored below pass_score.
+* copywriter (Asset & Copy Generator): BrandGrounder.ground() = cited, checked copy. Revision
+  rounds rewrite ONLY the weak platforms, with the critic's fixes as writer context (the same
+  single-platform path revise.py uses). Formats: studio/formats.py.
+* researcher: orchestrator.stage_research (never fatal; product mentions are filtered).
+* designer: banner tool at PLATFORM_SPECS sizes, brand accent colour; only weak platforms on revision.
+* strategist_qa (Creative & Brand Critic): budget allocator -> schedule.csv once, deliverables,
+  then critic.critique() (hard checks + one LLM rubric call for the platforms under review).
+* assemble: queues ONLY passing assets (approval still required), flags the rest
+  "Needs human review", writes copy_deck.md, critique_report.json and kit.zip.
+
+Order note: copy runs before research, as in Week 1, so research notes can be filtered with the
+retrieved product names (web text must not smuggle product claims into the deck).
+
+Failure handling: a node never raises into the graph. It records the error and a failed event;
+the director retries it, the third attempt runs degraded (copywriter -> strict copy mode,
+designer -> placeholder background), and after that the run ends with a partial kit.
+"""
+from __future__ import annotations
+
+import json
+import os
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, tzinfo
+from pathlib import Path
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+
+from pydantic import ValidationError
+
+from campaignforge.llm.base import LLMTransientError, LLMValidationError
+from campaignforge.memory.long_term import BrandMemory, MemoryError_
+from campaignforge.memory.rules import BrandRule
+from campaignforge.orchestrator import (CampaignError, build_registry, stage_banners, stage_blueprint,
+                                        stage_deck, stage_queue, stage_research, stage_schedule)
+from campaignforge.rag.errors import RagError
+from campaignforge.rag.pipeline import BrandGrounder, Grounding
+from campaignforge.rag.store import HybridIndex
+from campaignforge.revise import _sub_blueprint
+from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, Platform
+from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
+from campaignforge.studio.formats import (FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
+                                          render_deliverable)
+from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
+                                        RunConfig)
+from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, ImageProvider, PlaceholderImageProvider
+from campaignforge.tools.publisher import PublishQueue, default_queue, utc_now
+from campaignforge.tools.search import Searcher, ddgs_search
+from campaignforge.studio.preflight import assumption_line, check_request, missing_requested_features
+
+MAX_ATTEMPTS = 3          # first try, one retry, one degraded try
+RECURSION_LIMIT = 200     # LangGraph super-steps; a 3-round run with retries needs far fewer
+KIT_FILES = ("copy_deck.md", "schedule.csv")
+NEEDS_REVIEW = "Needs human review"
+NEUTRAL_VISUAL_PROMPT = "Abstract dark navy gradient with soft blue light streaks and gentle depth."
+NEUTRAL_PERSONA = "Business decision makers"  # the Week 1 fallback (rag.pipeline._clean_metadata)
+
+
+def strip_unsupported(blueprint: CampaignBlueprint, terms: list[str],
+                      critiques: dict[Platform, Any]) -> tuple[CampaignBlueprint, list[str]]:
+    """Remove unsupported capabilities from the model's free text before the next rewrite:
+    pain points and persona (the writer reads them) and image prompts (the designer draws them)."""
+    if not terms:
+        return blueprint, []
+    notes: list[str] = []
+    hit = lambda text: next((t for t in terms if contains(text, t)), None)  # noqa: E731
+    audience = blueprint.target_audience
+    kept = []
+    for pain in audience.pain_points:
+        term = hit(pain)
+        if term:
+            notes.append(f"pain point {pain!r} removed: no cited fact supports {term!r}")
+        else:
+            kept.append(pain)
+    persona = audience.persona
+    if hit(persona):
+        notes.append(f"persona {persona!r} replaced: no cited fact supports {hit(persona)!r}")
+        persona = NEUTRAL_PERSONA
+    briefs = []
+    for brief in blueprint.creative_briefs:
+        term = hit(brief.visual_prompt)
+        if term:
+            c = critiques.get(brief.platform)
+            better = getattr(c, "visual_prompt", None)
+            new = better if better and not hit(better) else NEUTRAL_VISUAL_PROMPT
+            notes.append(f"{brief.platform.value} image prompt replaced: it depicted {term!r}")
+            brief = brief.model_copy(update={"visual_prompt": new})
+        briefs.append(brief)
+    if not notes:
+        return blueprint, []
+    audience = audience.model_copy(update={"pain_points": kept or ["Not specified"], "persona": persona})
+    return blueprint.model_copy(update={"target_audience": audience, "creative_briefs": briefs}), notes
+
+
+# ---------- retry policy -----------------------------------------------------------------
+# Errors that fail the same way every time: validation and programming errors. Retrying them
+# only spends LLM calls (outputs\q7: three copywriter tries on one ValidationError).
+NOT_RETRYABLE: tuple[type[BaseException], ...] = (
+    ValidationError, LLMValidationError, ValueError, TypeError, AttributeError, LookupError,
+    AssertionError, NotImplementedError, NameError)
+
+
+def retryable(exc: BaseException) -> bool:
+    """Transient (rate limit, timeout, network, I/O, an unreadable index) -> retry. A transient
+    error anywhere in the cause chain wins over the wrapper's type."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, (LLMTransientError, TimeoutError, ConnectionError)):
+            return True
+        seen = seen.__cause__
+    return not isinstance(exc, NOT_RETRYABLE)
+
+
+def attempts_after_failure(node: NodeName, attempt: int, exc: BaseException) -> int:
+    """The attempt count to record. A non-transient error is not retried: the designer goes
+    straight to its degraded try (placeholder background, no LLM call); other nodes give up."""
+    if retryable(exc):
+        return attempt + 1
+    return max(attempt + 1, MAX_ATTEMPTS - 1 if node == NodeName.DESIGNER else MAX_ATTEMPTS)
+
+
+def _failure_message(node: NodeName, attempt: int, exc: BaseException) -> str:
+    note = "" if retryable(exc) else ", not retried: not a transient error"
+    return f"{node.value} failed (attempt {attempt + 1}{note}): {type(exc).__name__}: {exc}"
+
+
+# ---------- routing (pure) ---------------------------------------------------------------
+def _failed(state: CampaignState, node: NodeName) -> int:
+    return state.attempts.get(f"{node.value}:{state.revision_round}", 0)
+
+
+def decide(state: CampaignState) -> tuple[NodeName | None, dict[str, Any]]:
+    """The next node (None = END) and the state changes the director makes with that choice."""
+    if state.done:
+        return None, {}
+    if state.blueprint is None:
+        return (NodeName.DIRECTOR if _failed(state, NodeName.DIRECTOR) < MAX_ATTEMPTS else None), {}
+    r, updates = state.revision_round, {}
+    if state.copy_round < r:
+        if _failed(state, NodeName.COPYWRITER) >= MAX_ATTEMPTS:
+            return NodeName.ASSEMBLE, updates          # partial kit; nothing unverified is queued
+        return NodeName.COPYWRITER, updates
+    if not state.research_done:
+        if _failed(state, NodeName.RESEARCHER) < MAX_ATTEMPTS:
+            return NodeName.RESEARCHER, updates
+        updates["research_done"] = True               # degrade: no research
+    if state.design_round < r:
+        if _failed(state, NodeName.DESIGNER) < MAX_ATTEMPTS:
+            return NodeName.DESIGNER, updates
+        updates["design_round"] = r                   # degrade: keep the banners we have
+    if state.qa_round < r:
+        if _failed(state, NodeName.STRATEGIST_QA) >= MAX_ATTEMPTS:
+            return NodeName.ASSEMBLE, updates
+        return NodeName.STRATEGIST_QA, updates
+    if state.revise_targets and r < state.config.max_revision_rounds:
+        return NodeName.COPYWRITER, {**updates, "revision_round": r + 1}
+    return NodeName.ASSEMBLE, updates
+
+
+def route(state: CampaignState) -> NodeName | None:
+    return decide(state)[0]
+
+
+def make_plan(blueprint: CampaignBlueprint, config: RunConfig) -> list[PlanStep]:
+    """The Campaign Planner's breakdown of the brief into steps and owners."""
+    names = [b.platform for b in blueprint.creative_briefs]
+    formats = {Platform.LINKEDIN: "LinkedIn thought-leadership post",
+               Platform.INSTAGRAM: "Instagram carousel copy",
+               Platform.YOUTUBE: f"YouTube {SCRIPT_SECONDS}s ad script"}
+    visuals = {Platform.LINKEDIN: "LinkedIn banner", Platform.INSTAGRAM: "Instagram square visual",
+               Platform.YOUTUBE: "YouTube thumbnail"}
+    size = lambda p: f"{PLATFORM_SPECS[p][1]}x{PLATFORM_SPECS[p][2]}"  # noqa: E731
+    return [
+        PlanStep(step="Copywriting", agent=NodeName.COPYWRITER,
+                 detail="; ".join(formats[p] for p in names)
+                 + f". Every product sentence cites a brand document ({config.copy_mode} mode)."),
+        PlanStep(step="Research", agent=NodeName.RESEARCHER,
+                 detail=(f"Web trends for {blueprint.target_audience.persona}, with source URLs."
+                         if config.do_research else "Skipped for this run.")),
+        PlanStep(step="Visual assets", agent=NodeName.DESIGNER,
+                 detail="; ".join(f"{visuals[p]} {size(p)}" for p in names) + ", in the brand accent colour."),
+        PlanStep(step="Media-buying schedule", agent=NodeName.STRATEGIST_QA,
+                 detail=f"${blueprint.total_budget_usd:,.2f} over {blueprint.duration_days} days "
+                        f"across {', '.join(p.value for p in names)}; daily schedule.csv."),
+        PlanStep(step="Critique and revise", agent=NodeName.STRATEGIST_QA,
+                 detail=f"Score each asset out of 10 against brand memory and the brand documents; "
+                        f"below {config.pass_score:g} -> rewrite that asset (at most "
+                        f"{config.max_revision_rounds} rounds)."),
+        PlanStep(step="Assemble", agent=NodeName.ASSEMBLE,
+                 detail="Copy deck, kit.zip; queue passing posts for approval; flag the rest."),
+    ]
+
+
+# ---------- dependencies -----------------------------------------------------------------
+@dataclass
+class StudioDeps:
+    client: Any                                   # ToolLLMClient: blueprint, writer, research
+    grounder: BrandGrounder | None
+    critic_llm: Any = None                        # defaults to client
+    image_provider: ImageProvider | None = None
+    memory: BrandMemory | None = None
+    queue: PublishQueue | None = None
+    searcher: Searcher = ddgs_search
+    logo_path: Path | None = None
+    brand_color: str = DEFAULT_BRAND_COLOR
+    max_posts_per_platform: int = 3
+    post_hour: int = 10
+    start_date: date | None = None
+    now: Callable[[], datetime] = utc_now
+    tz: tzinfo | None = None
+
+
+@dataclass
+class Studio:
+    """The node functions. Live objects (Grounding, CopyCheckers) stay here; the state holds
+    only serialisable data."""
+    deps: StudioDeps
+    output_dir: Path
+    _grounding: Grounding | None = None
+    _checkers: dict[Platform, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        d = self.deps
+        self.queue = d.queue or default_queue(self.output_dir)
+        self.tz = d.tz or d.now().astimezone().tzinfo
+        self.registry = build_registry(self.output_dir, d.image_provider, d.logo_path, self.queue)
+        self.fallback_registry = build_registry(self.output_dir, PlaceholderImageProvider(),
+                                                d.logo_path, self.queue)
+        self.critic_llm = d.critic_llm or d.client
+
+    # ----- bookkeeping -----
+    def _usage(self) -> tuple[int, float]:
+        tokens, cost, seen = 0, 0.0, set()
+        for client in (self.deps.client, self.critic_llm):
+            tracker = getattr(client, "tracker", None)
+            if tracker is None or id(tracker) in seen:
+                continue
+            seen.add(id(tracker))
+            s = tracker.summary()
+            tokens, cost = tokens + s.total_tokens, cost + s.cost_usd
+        return tokens, cost
+
+    def _event(self, node: NodeName, status: str, message: str, before: tuple[int, float]) -> NodeEvent:
+        tokens, cost = self._usage()
+        return NodeEvent(node=node, status=status, message=message[:500], at=self.deps.now(),
+                         tokens=max(0, tokens - before[0]), cost_usd=max(0.0, cost - before[1]))
+
+    def _wrap(self, node: NodeName, work: Callable[[CampaignState, int], dict[str, Any]]):
+        def run(state: CampaignState) -> dict[str, Any]:
+            key = f"{node.value}:{state.revision_round}"
+            attempt = state.attempts.get(key, 0)
+            before = self._usage()
+            try:
+                updates = work(state, attempt)
+            except Exception as exc:  # noqa: BLE001 - a node must never crash the graph
+                attempts = {**state.attempts, key: attempts_after_failure(node, attempt, exc)}
+                message = _failure_message(node, attempt, exc)
+                return {"attempts": attempts, "errors": [message],
+                        "events": [self._event(node, "failed", message, before)]}
+            status = updates.pop("_status", "done")
+            message = updates.pop("_message", "")
+            updates["events"] = [self._event(node, status, message, before)]
+            return updates
+        return run
+
+    def _corpus(self, warnings: list[str]) -> str | None:
+        """The text of every indexed brand document (for the requested-feature check)."""
+        if not hasattr(self, "_corpus_text"):
+            self._corpus_text: str | None = None
+            grounder = self.deps.grounder
+            if grounder is not None:
+                try:
+                    self._corpus_text = " ".join(c.text for c in HybridIndex.load(grounder.index_path).chunks)
+                except (RagError, OSError) as exc:
+                    warnings.append(f"requested features were not checked: brand documents unreadable ({exc})")
+        return self._corpus_text
+
+    def _rules(self) -> tuple[list[BrandRule], list[str]]:
+        if self.deps.memory is None:
+            return [], []
+        try:
+            return list(self.deps.memory.active()), []
+        except MemoryError_ as exc:
+            return [], [f"Brand memory unavailable to the critic ({exc})."]
+
+    # ----- nodes -----
+    def director(self, state: CampaignState) -> dict[str, Any]:
+        cfg, updates, events = state.config, {}, []
+        before = self._usage()
+        if state.blueprint is None and _failed(state, NodeName.DIRECTOR) < MAX_ATTEMPTS:
+            try:
+                blueprint = stage_blueprint(self.deps.client, cfg.request, budget_usd=cfg.budget_usd,
+                                            duration_days=cfg.duration_days)
+                updates.update(blueprint=blueprint, plan_steps=make_plan(blueprint, cfg))
+                events.append(self._event(NodeName.DIRECTOR, "done",
+                                          f"planned {_plural(len(updates['plan_steps']), 'step')} for "
+                                          + _plural(len(blueprint.creative_briefs), "platform"), before))
+            except Exception as exc:  # noqa: BLE001
+                key = f"{NodeName.DIRECTOR.value}:{state.revision_round}"
+                tries = state.attempts.get(key, 0)
+                message = _failure_message(NodeName.DIRECTOR, tries, exc)
+                updates.update(attempts={**state.attempts, key: attempts_after_failure(NodeName.DIRECTOR, tries, exc)},
+                               errors=[message])
+                events.append(self._event(NodeName.DIRECTOR, "failed", message, before))
+        view = state.model_copy(update={k: v for k, v in updates.items() if k not in ("errors", "events")})
+        node, extra = decide(view)
+        updates.update(extra)
+        if "revision_round" in extra:
+            events.append(self._event(
+                NodeName.DIRECTOR, "done", f"revision round {extra['revision_round']}: rewriting "
+                + ", ".join(p.value for p in view.revise_targets), self._usage()))
+        updates["next_node"] = node
+        if events:
+            updates["events"] = events
+        return updates
+
+    def copywriter(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        cfg, r, blueprint = state.config, state.revision_round, state.blueprint
+        assert blueprint is not None
+        targets = ([b.platform for b in blueprint.creative_briefs] if r == 0
+                   else [p for p in state.revise_targets])
+        grounder = self.deps.grounder
+        if grounder is None:
+            note = ("No brand grounding: the copy is the unverified blueprint draft." if r == 0 else
+                    "No brand grounding: weak copy cannot be rewritten safely; kept as it was.")
+            return {"copy_round": r, "warnings": [note], "_status": "skipped", "_message": note}
+        context = [FORMAT_GUIDANCE[p] for p in targets]
+        if state.unsupported_terms:
+            context.append("No cited fact supports these, so never mention, imply or allude to them in "
+                           "any line, headline, hook or hashtag: " + ", ".join(state.unsupported_terms))
+        for p in targets:
+            c = state.critiques.get(p)
+            if c is not None and c.fixes:
+                context.append(f"Reviewer fixes for {p.value} (score {c.score:g}/10): " + " | ".join(c.fixes))
+        mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
+        saved = grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line
+        grounder._copy_mode = mode  # degraded attempt: strict copy (same switch as --copy-mode)
+        # Pain points are the audience's problem, not product claims: the critic checks them
+        # for implied capabilities (unsupported_audience) instead of the claim-word screen.
+        grounder.screen_pain_points = False
+        grounder.ensure_product_line = True  # every post carries a cited product line
+        try:
+            source = blueprint if r == 0 else _sub_blueprint(blueprint, [p.value for p in targets])
+            revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
+        finally:
+            grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line = saved
+        snapshot = GroundingSnapshot.from_grounding(grounding)
+        if r == 0:
+            new_blueprint, merged = revised, snapshot
+            self._grounding = grounding
+        else:
+            fresh = {b.platform: b for b in revised.creative_briefs}
+            for p in targets:  # the critic's better background prompt, when it gave one
+                c = state.critiques.get(p)
+                if p in fresh and c is not None and c.visual_prompt:
+                    fresh[p] = fresh[p].model_copy(update={"visual_prompt": c.visual_prompt})
+            new_blueprint = blueprint.model_copy(update={"creative_briefs": [
+                fresh.get(b.platform, b) for b in blueprint.creative_briefs]})
+            merged = (state.grounding.merged(snapshot, [p.value for p in targets])
+                      if state.grounding is not None else snapshot)
+        for p in targets:
+            if mode == "cited":
+                self._checkers[p] = BrandGrounder._checker(grounding)
+            else:
+                self._checkers.pop(p, None)
+        prefix = f"round {r}: " if r else ""
+        return {"blueprint": new_blueprint, "grounding": merged, "copy_round": r,
+                "warnings": [prefix + w for w in grounding.warnings]
+                + ([f"{prefix}copy written in strict mode after {attempt} failed attempt(s)"]
+                   if mode != cfg.copy_mode else []),
+                "_message": f"{mode} copy for {', '.join(p.value for p in targets)}"}
+
+    def researcher(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        cfg = state.config
+        if not cfg.do_research:
+            return {"research_done": True, "_status": "skipped", "_message": "research off"}
+        notes, warnings = stage_research(self.deps.client, state.blueprint, cfg.request,
+                                         self.deps.searcher, True, self._grounding)
+        return {"research_notes": notes, "research_done": True, "warnings": warnings,
+                "_message": f"{len(notes.splitlines())} lines of notes"}
+
+    def designer(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        r, blueprint = state.revision_round, state.blueprint
+        assert blueprint is not None
+        targets = ([b.platform for b in blueprint.creative_briefs] if r == 0
+                   else [p for p in state.revise_targets])
+        color = self.deps.brand_color
+        if color == DEFAULT_BRAND_COLOR and state.grounding is not None and state.grounding.accent_color:
+            color = state.grounding.accent_color
+        degraded = attempt >= MAX_ATTEMPTS - 1
+        registry = self.fallback_registry if degraded else self.registry
+        subset = blueprint.model_copy(update={"creative_briefs": [
+            b for b in blueprint.creative_briefs if b.platform in targets]})
+        made, warnings = stage_banners(registry, subset, color)
+        missing = [p.value for p in targets if p.value not in made]
+        if missing and not degraded:
+            raise CampaignError(f"banner failed for {', '.join(missing)}: {'; '.join(warnings)}")
+        banners = {**state.banners, **{Platform(k): Path(v) for k, v in made.items()}}
+        if degraded:
+            warnings = warnings + ["banners made with the placeholder background after failed attempts"]
+        return {"banners": banners, "design_round": r, "warnings": warnings,
+                "_message": f"{len(made)} visual(s) in {color}"}
+
+    def strategist_qa(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        r, blueprint = state.revision_round, state.blueprint
+        assert blueprint is not None
+        updates: dict[str, Any] = {}
+        if state.budget is None or state.schedule_csv is None:
+            budget, schedule_csv, posting_days = stage_schedule(self.registry, blueprint)
+            updates.update(budget=budget, schedule_csv=schedule_csv, posting_days=posting_days)
+        descriptions = state.grounding.descriptions_by_platform if state.grounding else {}
+        updates["deliverables"] = {
+            b.platform: build_deliverable(b, description=descriptions.get(b.platform.value, ""),
+                                          visual=state.banners.get(b.platform))
+            for b in blueprint.creative_briefs}
+        rules, warnings = self._rules()
+        corpus = self._corpus(warnings)
+        # Source 1 (no LLM): features named in the request that no brand document mentions.
+        detected = missing_requested_features(state.config.request, corpus) if corpus is not None else []
+        known = list(dict.fromkeys(state.unsupported_terms + [k for _, k in detected]))
+        view = state.model_copy(update={**updates, "unsupported_terms": known})
+        targets = None if r == 0 else list(state.revise_targets)
+        found = critique(view, self.critic_llm, brand_rules=rules, checker=self._checkers or None,
+                         platforms=targets, corpus=corpus)
+        if corpus is not None and any(c.error for c in found.values()):
+            warnings.append(NO_CRITIC_FEATURE_CHECK)
+        # Source 2: the critic's feature list (verified in critic.missing_features); merged.
+        missing = merge_features(state.missing_features,
+                                 [f for f, _ in detected] + [f for c in found.values() for f in c.missing_features])
+        if missing != state.missing_features:
+            updates["missing_features"] = missing
+            warnings += [f"{FEATURE_WARNING}{f}" for f in missing if f not in state.missing_features]
+        terms = list(dict.fromkeys(known + [t for c in found.values() for t in c.unsupported_terms]))
+        if terms != state.unsupported_terms:
+            found = enforce_terms(found, view.model_copy(update={"unsupported_terms": terms}))
+            clean, notes = strip_unsupported(blueprint, terms, found)
+            updates.update(blueprint=clean, unsupported_terms=terms)
+            warnings += [f"round {r}: {n}" for n in notes]
+        revise = [p for p, c in found.items() if not c.passed and c.error is None]
+        warnings += [f"critic could not score {p.value}: {c.error}" for p, c in found.items() if c.error]
+        updates.update(critiques={**state.critiques, **found}, critique_history=list(found.values()),
+                       revise_targets=revise, qa_round=r, warnings=warnings)
+        updates["_message"] = "; ".join(
+            f"{p.value} {c.score:g}/10 {'pass' if c.passed else 'fail'}" for p, c in found.items())
+        return updates
+
+    def assemble(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        out, blueprint = self.output_dir, state.blueprint
+        assert blueprint is not None
+        verified = state.copy_round >= 0
+        passed = [p for p, c in state.critiques.items() if c.passed] if verified else []
+        needs = [b.platform for b in blueprint.creative_briefs if b.platform not in passed]
+        banners = {p.value: str(path) for p, path in state.banners.items()}
+        posts: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        if passed and state.posting_days:
+            subset = blueprint.model_copy(update={"creative_briefs": [
+                b for b in blueprint.creative_briefs if b.platform in passed]})
+            base_day = self.deps.start_date or (self.deps.now().astimezone(self.tz).date() + timedelta(days=1))
+            posts, warnings = stage_queue(self.registry, subset, state.posting_days, banners, base_day,
+                                          max_posts_per_platform=self.deps.max_posts_per_platform,
+                                          post_hour=self.deps.post_hour, tz=self.tz)
+        warnings += [f"{p.value}: {NEEDS_REVIEW.lower()}, not queued" for p in needs]
+        generated = self.deps.now().astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
+        notices = notices_for(state)
+        all_warnings = list(dict.fromkeys(state.warnings + warnings))
+        if verified and state.budget is not None:
+            grounding = state.grounding.to_grounding() if state.grounding is not None else None
+            deck = stage_deck(out, blueprint, state.budget, banners, posts, state.research_notes,
+                              [w for w in all_warnings if w not in notices], generated, grounding)
+            text = deck.read_text(encoding="utf-8")
+        else:
+            deck = out / "copy_deck.md"
+            text = (f"# Partial campaign kit\n\nGenerated {generated}. The run stopped before the copy "
+                    "or schedule was finished, so nothing was queued and no draft copy is shown.\n")
+        text = with_notices(text, notices) + "\n" + render_studio_section(state, needs)
+        _write_atomic(deck, text)
+        report = {"rounds": state.revision_round, "pass_score": state.config.pass_score,
+                  "needs_review": [p.value for p in needs],
+                  "critiques": {p.value: c.model_dump(mode="json") for p, c in state.critiques.items()},
+                  "history": [c.model_dump(mode="json") for c in state.critique_history],
+                  "errors": state.errors}
+        _write_atomic(out / "critique_report.json", json.dumps(report, indent=2, ensure_ascii=False))
+        kit = write_kit(out, state.banners, deck, state.schedule_csv)
+        return {"done": True, "needs_review": needs, "queued_post_ids": [p["post_id"] for p in posts],
+                "notices": notices,
+                "copy_deck": deck, "kit_zip": kit, "warnings": warnings,
+                "_message": f"{len(posts)} post(s) queued; {len(needs)} need review"}
+
+
+# ---------- notices (shown first) --------------------------------------------------------
+FEATURE_WARNING = "requested feature not found in brand docs: "
+NO_CRITIC_FEATURE_CHECK = "requested-feature check ran without the critic (LLM unavailable)"
+
+
+def merge_features(existing: list[str], new: list[str]) -> list[str]:
+    """Keep order; drop a feature that repeats one already kept ("our new Salesforce
+    integration" repeats "Salesforce integration")."""
+    out = list(existing)
+    for feature in new:
+        n = normalise(feature)
+        if n and not any(n == normalise(o) or contains(feature, o) or contains(o, feature) for o in out):
+            out.append(feature)
+    return out
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def notices_for(state: CampaignState) -> list[str]:
+    """What the reader must know before the copy: ignored platforms, requested features the
+    brand docs do not support, and a budget or duration the model chose."""
+    check = check_request(state.config.request)
+    notices = check.warnings + [f"{FEATURE_WARNING}{f}" for f in state.missing_features]
+    bp = state.blueprint
+    if bp is not None:
+        line = assumption_line(
+            bp.total_budget_usd, bp.duration_days,
+            budget_assumed=state.config.budget_usd is None and not check.budget_in_request,
+            duration_assumed=state.config.duration_days is None and not check.duration_in_request)
+        if line:
+            notices.insert(0, line)
+    return notices
+
+
+def with_notices(deck: str, notices: list[str]) -> str:
+    """Insert a "Read first" block under the deck's title."""
+    if not notices:
+        return deck
+    block = "## Read first\n" + "".join(f"- {n}\n" for n in notices) + "\n"
+    title, sep, rest = deck.partition("\n\n")
+    return f"{title}{sep}{block}{rest}" if sep else f"{deck}\n\n{block}"
+
+
+# ---------- files ------------------------------------------------------------------------
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+def write_kit(output_dir: Path, banners: dict[Platform, Path], deck: Path, schedule: Path | None) -> Path:
+    """kit.zip = banners/ + copy_deck.md + schedule.csv (what a reviewer downloads)."""
+    kit, temp = output_dir / "kit.zip", output_dir / "kit.zip.tmp"
+    with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in banners.values():
+            if Path(path).is_file():
+                z.write(path, f"banners/{Path(path).name}")
+        z.write(deck, "copy_deck.md")
+        if schedule is not None and Path(schedule).is_file():
+            z.write(schedule, "schedule.csv")
+    os.replace(temp, kit)
+    return kit
+
+
+def render_studio_section(state: CampaignState, needs: list[Platform]) -> str:
+    lines = ["## Campaign plan (Campaign Planner)"]
+    lines += [f"{i}. **{s.step}** ({s.agent.value}): {s.detail}" for i, s in enumerate(state.plan_steps, 1)]
+    if state.deliverables:
+        lines += ["", "## Platform deliverables", "Built from the verified copy above; cited lines keep "
+                  "their source for review (citations are removed from published text)."]
+        for d in state.deliverables.values():
+            lines += ["", *render_deliverable(d.model_copy(update={"visual": state.banners.get(d.platform)}))]
+    lines += ["", "## Creative & brand critique",
+              f"Pass mark {state.config.pass_score:g}/10. Hard checks (dims, character limits, uncited "
+              "claims, brand rules, budget maths, CTA) cap a score at 5. Revision rounds used: "
+              f"{state.revision_round} of {state.config.max_revision_rounds}.", "",
+              "| Platform | Score | Result | Hard failures | Rubric |", "| --- | --- | --- | --- | --- |"]
+    for p, c in state.critiques.items():
+        result = "pass" if c.passed else (f"**{NEEDS_REVIEW}**" if p in needs else "fail")
+        rubric = ", ".join(f"{k.value} {v}" for k, v in c.rubric.items()) or (c.error or "-")
+        lines.append(f"| {p.value} | {c.score:g} | {result} | {', '.join(h.value for h in c.hard_failures) or '-'} "
+                     f"| {rubric} |")
+    for p in needs:
+        c = state.critiques.get(p)
+        lines += ["", f"### {NEEDS_REVIEW}: {p.value}", "Not queued. Last reviewer fixes:"]
+        lines += [f"- {f}" for f in (c.fixes if c else [])] or ["- (no critique was produced)"]
+    if state.unsupported_terms:
+        lines += ["", "### Not supported by the brand documents",
+                  "The request or a draft implied these capabilities, but no cited fact supports them. "
+                  "They were removed from the copy, pain points and image prompts and are blocked in "
+                  "rewrites: " + ", ".join(state.unsupported_terms) + "."]
+        seen = list(dict.fromkeys(("all platforms" if i.startswith("audience:") else c.platform.value, i)
+                                  for c in state.critique_history for i in c.unsupported_implications))
+        lines += [f"- {platform}: {i}" for platform, i in seen]
+    if state.critique_history:
+        lines += ["", "### Score history", "| # | Platform | Score | Passed |", "| --- | --- | --- | --- |"]
+        lines += [f"| {i} | {c.platform.value} | {c.score:g} | {'yes' if c.passed else 'no'} |"
+                  for i, c in enumerate(state.critique_history, 1)]
+    if state.errors:
+        lines += ["", "### Errors", *[f"- {e}" for e in state.errors]]
+    return "\n".join(lines) + "\n"
+
+
+# ---------- graph ------------------------------------------------------------------------
+def build_graph(studio: Studio):
+    graph = StateGraph(CampaignState)
+    graph.add_node(NodeName.DIRECTOR.value, studio.director)
+    workers = {NodeName.COPYWRITER: studio.copywriter, NodeName.RESEARCHER: studio.researcher,
+               NodeName.DESIGNER: studio.designer, NodeName.STRATEGIST_QA: studio.strategist_qa,
+               NodeName.ASSEMBLE: studio.assemble}
+    for node, work in workers.items():
+        graph.add_node(node.value, studio._wrap(node, work))
+        graph.add_edge(node.value, NodeName.DIRECTOR.value)
+    graph.add_edge(START, NodeName.DIRECTOR.value)
+    targets = {n.value: n.value for n in NodeName} | {END: END}
+    graph.add_conditional_edges(NodeName.DIRECTOR.value,
+                                lambda s: s.next_node.value if s.next_node is not None else END, targets)
+    return graph.compile()
+
+
+def save_state(state: CampaignState, path: Path) -> None:
+    _write_atomic(path, state.model_dump_json(indent=2))
+
+
+def run_studio(config: RunConfig, deps: StudioDeps,
+               on_update: Callable[[CampaignState], None] | None = None) -> CampaignState:
+    """Run the whole loop. state.json is rewritten after every step (the API reads it)."""
+    request_check = check_request(config.request)  # raises before any LLM call
+    output_dir = Path(config.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    app = build_graph(Studio(deps, output_dir))
+    state = CampaignState(config=config, warnings=request_check.warnings)
+    for values in app.stream(state, config={"recursion_limit": RECURSION_LIMIT}, stream_mode="values"):
+        state = CampaignState.model_validate(values)
+        save_state(state, output_dir / "state.json")
+        if on_update is not None:
+            on_update(state)
+    return state

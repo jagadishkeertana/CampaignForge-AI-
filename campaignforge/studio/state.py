@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campaignforge.rag.pipeline import CitedPlatformCopy, Grounding
 from campaignforge.schemas.blueprint import CampaignBlueprint, Platform
+from campaignforge.studio.formats import PlatformDeliverable
 
 _STRICT = ConfigDict(extra="forbid")
 HARD_FAILURE_SCORE_CAP = 5.0
@@ -43,13 +44,16 @@ class RubricKey(StrEnum):
 
 
 class HardCheck(StrEnum):
-    """Deterministic critic checks (plan section 3). Any failure caps the score at 5."""
+    """Critic checks that cap the score at 5 (plan section 3). All deterministic except
+    IMPLIED_CLAIM, which the LLM proposes and code verifies (see critic.py)."""
     DIMS = "dims"
     CHAR_LIMIT = "char_limit"
     UNCITED_CLAIM = "uncited_claim"
     BRAND_RULE = "brand_rule"
     BUDGET_MATH = "budget_math"
     CTA_PRESENT = "cta_present"
+    IMPLIED_CLAIM = "implied_claim"  # headline, slide, hook or image implies an uncited capability
+    NO_PRODUCT_LINE = "no_product_line"  # brand facts exist, but the post cites none of them
 
 
 class RunConfig(BaseModel):
@@ -57,7 +61,7 @@ class RunConfig(BaseModel):
     model_config = _STRICT
     request: str = Field(min_length=1, max_length=2000)
     budget_usd: float | None = Field(default=None, gt=0)
-    duration_days: int | None = Field(default=None, ge=1)
+    duration_days: int | None = Field(default=None, ge=1, le=90)  # CampaignBlueprint's cap
     do_research: bool = False
     max_revision_rounds: int = Field(default=2, ge=0, le=3)  # 0 = single-shot baseline
     pass_score: float = Field(default=8.0, ge=0, le=10)
@@ -74,6 +78,13 @@ class AssetCritique(BaseModel):
     fixes: list[str] = Field(default_factory=list, max_length=3)  # concrete edits for the reviser
     passed: bool
     error: str | None = None  # set when the LLM rubric could not be obtained (critique failed)
+    visual_prompt: str | None = Field(default=None, max_length=600)  # critic's new background prompt
+    # Verified "phrase -> capability" findings (phrase in the asset, capability not in the facts).
+    unsupported_implications: list[str] = Field(default_factory=list)
+    unsupported_terms: list[str] = Field(default_factory=list)  # the capabilities, e.g. "audio"
+    # Features the request asks for that no brand document mentions (request-level, so every
+    # platform critiqued in the same call carries the same list).
+    missing_features: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _hard_failures_cap_the_score(self) -> "AssetCritique":
@@ -124,6 +135,8 @@ class GroundingSnapshot(BaseModel):
     replaced_drafts: list[ExcludedLine] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     writer_retry: dict[str, Any] = Field(default_factory=dict)
+    facts: list[str] = Field(default_factory=list)          # retrieved, verified facts with [Doc, Page X]
+    negated_facts: list[str] = Field(default_factory=list)  # facts saying something is NOT offered
 
     @classmethod
     def from_grounding(cls, grounding: Grounding) -> "GroundingSnapshot":
@@ -144,23 +157,101 @@ class GroundingSnapshot(BaseModel):
             replaced_drafts=lines(grounding.replaced),
             warnings=list(grounding.warnings),
             writer_retry=dict(grounding.retry),
+            facts=[f.render() for f in grounding.facts if not f.negated],
+            negated_facts=[f.render() for f in grounding.facts if f.negated],
         )
+
+    def to_grounding(self) -> Grounding:
+        """Back to a Grounding, so the Week 1 copy deck and report writers can be reused."""
+        dump = lambda items: [e.model_dump() for e in items]  # noqa: E731
+        return Grounding.from_report({
+            "claims_enabled": self.claims_enabled,
+            "keyword_only_retrieval": self.keyword_only_retrieval,
+            "brand_rules_applied": self.brand_rules_applied,
+            "accent_color": self.accent_color,
+            "descriptions_by_platform": self.descriptions_by_platform,
+            "claims_by_platform": self.claims_by_platform,
+            "cited_lines_by_platform": {k: dump(v) for k, v in self.cited_lines_by_platform.items()},
+            "copy_mode": self.copy_mode,
+            "replaced_blueprint_drafts": dump(self.replaced_drafts),
+            "excluded_unverified": dump(self.excluded),
+            "warnings": self.warnings,
+        })
+
+    def merged(self, newer: "GroundingSnapshot", platforms: list[str]) -> "GroundingSnapshot":
+        """This snapshot with `platforms` replaced by `newer` (a revision of those platforms)."""
+        def mine(where: str) -> bool:
+            return where.split(" ", 1)[0] in platforms
+
+        def per(old: dict, new: dict) -> dict:
+            out = {k: v for k, v in old.items() if k not in platforms}
+            out.update({k: v for k, v in new.items() if k in platforms})
+            return out
+
+        return self.model_copy(update={
+            "copy_mode": newer.copy_mode,
+            "claims_enabled": self.claims_enabled or newer.claims_enabled,
+            "keyword_only_retrieval": self.keyword_only_retrieval or newer.keyword_only_retrieval,
+            "claims_by_platform": per(self.claims_by_platform, newer.claims_by_platform),
+            "cited_lines_by_platform": per(self.cited_lines_by_platform, newer.cited_lines_by_platform),
+            "descriptions_by_platform": per(self.descriptions_by_platform, newer.descriptions_by_platform),
+            "brand_rules_applied": newer.brand_rules_applied or self.brand_rules_applied,
+            "accent_color": newer.accent_color or self.accent_color,
+            "sources": sorted(set(self.sources) | set(newer.sources)),
+            "excluded": [e for e in self.excluded if not mine(e.where)]
+                        + [e for e in newer.excluded if mine(e.where)],
+            "replaced_drafts": [e for e in self.replaced_drafts if not mine(e.where)]
+                               + [e for e in newer.replaced_drafts if mine(e.where)],
+            "warnings": list(dict.fromkeys(self.warnings + newer.warnings)),
+            "writer_retry": newer.writer_retry or self.writer_retry,
+            "facts": list(dict.fromkeys(self.facts + newer.facts)),
+            "negated_facts": list(dict.fromkeys(self.negated_facts + newer.negated_facts)),
+        })
+
+
+class PlanStep(BaseModel):
+    """One step of the Campaign Planner's breakdown of the brief."""
+    model_config = _STRICT
+    step: str
+    agent: NodeName
+    detail: str
 
 
 class CampaignState(BaseModel):
     model_config = _STRICT
     config: RunConfig
     blueprint: CampaignBlueprint | None = None
+    plan_steps: list[PlanStep] = Field(default_factory=list)
     research_notes: str = ""
+    research_done: bool = False
     grounding: GroundingSnapshot | None = None
     copies: dict[Platform, CitedPlatformCopy] = Field(default_factory=dict)
     banners: dict[Platform, Path] = Field(default_factory=dict)
+    deliverables: dict[Platform, PlatformDeliverable] = Field(default_factory=dict)
+    budget: dict[str, Any] | None = None                 # allocator output (for the copy deck)
     schedule_csv: Path | None = None
+    posting_days: dict[str, list[int]] = Field(default_factory=dict)
     queued_post_ids: list[int] = Field(default_factory=list)
     critiques: dict[Platform, AssetCritique] = Field(default_factory=dict)
+    critique_history: Annotated[list[AssetCritique], operator.add] = Field(default_factory=list)
     revision_round: int = Field(default=0, ge=0)
     revise_targets: list[Platform] = Field(default_factory=list)  # set by QA, read by the director
+    # The revision_round in which each stage last finished (-1 = not yet). The director
+    # compares them with revision_round to decide what is still to do (see graph.decide).
+    copy_round: int = Field(default=-1, ge=-1)
+    design_round: int = Field(default=-1, ge=-1)
+    qa_round: int = Field(default=-1, ge=-1)
+    attempts: dict[str, int] = Field(default_factory=dict)       # "node:round" -> failed attempts
+    needs_review: list[Platform] = Field(default_factory=list)   # still failing at the end: not queued
     next_node: NodeName | None = None                            # set by the director
+    done: bool = False
     errors: Annotated[list[str], operator.add] = Field(default_factory=list)
+    warnings: Annotated[list[str], operator.add] = Field(default_factory=list)
     events: Annotated[list[NodeEvent], operator.add] = Field(default_factory=list)
+    # Capabilities the critic found implied but unsupported by any fact (e.g. "audio"). Checked
+    # deterministically in every later round, and stripped from pain points and image prompts.
+    unsupported_terms: list[str] = Field(default_factory=list)
+    missing_features: list[str] = Field(default_factory=list)  # requested, not in any brand doc
+    notices: list[str] = Field(default_factory=list)  # shown first in the CLI and the deck
+    copy_deck: Path | None = None
     kit_zip: Path | None = None

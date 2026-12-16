@@ -96,7 +96,7 @@ def test_grounding_snapshot_copies_the_report_fields():
     (NodeEvent, {"node": "director", "status": "done", "at": AT, "extra": 1}),
     (AssetCritique, {"platform": "linkedin", "score": 9, "passed": True, "note": "x"}),
     (GroundingSnapshot, {"copy_mode": "cited", "claims_enabled": True,
-                         "keyword_only_retrieval": False, "facts": []}),
+                         "keyword_only_retrieval": False, "fact_objects": []}),
 ])
 def test_extra_fields_are_rejected(model, data):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
@@ -133,11 +133,11 @@ def test_hard_failure_at_the_cap_is_allowed():
 
 
 # ---------- reducers ----------
-def test_only_errors_and_events_are_append_only():
+def test_only_logs_are_append_only():
     hints = typing.get_type_hints(CampaignState, include_extras=True)
     reducers = {name for name, hint in hints.items()
                 if operator.add in getattr(hint, "__metadata__", ())}
-    assert reducers == {"errors", "events"}
+    assert reducers == {"errors", "events", "warnings", "critique_history"}
 
 
 def test_reducers_append_inside_a_langgraph_run():

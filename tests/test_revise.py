@@ -62,7 +62,8 @@ class ToneAwareWriter(FakeGemini):
         reply = writer_reply(facts[:2])
         for copy in reply["copies"]:
             if "executive" in payload.get("tone_by_platform", {}).get(copy["platform"], ""):
-                copy["headline"] = "Make clearer decisions sooner"
+                if not getattr(self, "keep_headline", False):
+                    copy["headline"] = "Make clearer decisions sooner"
                 copy["body"] = ["Are decisions waiting on manual work?", "Book a demo today."]
         reply["copies"] = [c for c in reply["copies"] if c["platform"] in payload["platforms"]]
         yield StreamChunk(text=json.dumps(reply), usage=Usage())
@@ -344,3 +345,26 @@ def test_next_step_hint_points_at_this_runs_queue(world, capsys):
     assert revise_cli.main(["--session", "h1", *world.common, "Regenerate the YouTube thumbnail"]) == 0
     out = capsys.readouterr().out
     assert f"review --output-dir {world.out}" in out and "(no posts changed)" in out
+
+
+def test_rewrite_that_keeps_the_headline_reports_the_new_text_and_telemetry(world, capsys):
+    """outputs\\wk1check: the writer kept the headline and rewrote the text, and revise
+    reported "linkedin headline: 'X' -> 'X'" with no telemetry."""
+    assert cli.main(["--mode", "pipeline", "--no-research", "--session", "keep1",
+                     "--output-dir", str(world.out), *world.common, REQUEST]) == 0
+    old = {b.platform.value: b for b in CampaignBlueprint.model_validate_json(
+        (world.out / "campaign_blueprint.json").read_text("utf-8")).creative_briefs}["linkedin"]
+    world.model.keep_headline = True
+    calls_before = len(world.model.payloads)
+    capsys.readouterr()
+    assert revise_cli.main(["--session", "keep1", *world.common, "Make the LinkedIn tone more executive"]) == 0
+    out = capsys.readouterr().out
+    new = {b.platform.value: b for b in CampaignBlueprint.model_validate_json(
+        (world.out / "campaign_blueprint.json").read_text("utf-8")).creative_briefs}["linkedin"]
+    writer_calls = len(world.model.payloads) - calls_before
+    assert writer_calls >= 1                                     # the writer was called (+1 fix retry)
+    assert new.headline == old.headline and new.primary_text != old.primary_text
+    assert "Are decisions waiting on manual work?" in new.primary_text
+    assert "Changed: linkedin post text rewritten" in out and f"headline kept: {old.headline!r}" in out
+    assert f"headline: {old.headline!r} -> {old.headline!r}" not in out
+    assert "--- telemetry ---" in out and f"LLM calls      : {writer_calls}\n" in out  # parse_edit used no LLM

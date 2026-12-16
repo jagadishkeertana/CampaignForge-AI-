@@ -137,6 +137,23 @@ class ReviseResult:
     copy_deck: Path
 
 
+def describe_copy_change(platform: str, before, after) -> list[str]:
+    """Name what changed. Quoting only the headline read "'X' -> 'X'" when the rewrite
+    changed the post text but kept the headline (outputs\\wk1check)."""
+    out = []
+    if after.headline != before.headline:
+        out.append(f"{platform} headline: {before.headline!r} -> {after.headline!r}")
+    if after.primary_text != before.primary_text:
+        old_lines = {line.strip() for line in before.primary_text.splitlines() if line.strip()}
+        new_lines = [line.strip() for line in after.primary_text.splitlines() if line.strip()]
+        fresh = sum(1 for line in new_lines if line not in old_lines)
+        out.append(f"{platform} post text rewritten ({fresh} of {len(new_lines)} lines new)"
+                   + ("" if after.headline != before.headline else f"; headline kept: {after.headline!r}"))
+    if after.cta != before.cta:
+        out.append(f"{platform} CTA: {before.cta!r} -> {after.cta!r}")
+    return out
+
+
 def revise_campaign(
     client, conversation: ConversationMemory, instruction: str, *, grounder: BrandGrounder | None,
     image_provider=None, logo_path: Path | None = None, brand_color: str = DEFAULT_BRAND_COLOR,
@@ -201,7 +218,7 @@ def revise_campaign(
                        if grounding.copy_mode == "strict" else "")
                 warnings.append(f"{platform}: the rewrite produced the same copy{why}; nothing changed.")
             else:
-                changes.append(f"{platform} headline: {before.headline!r} -> {after.headline!r}")
+                changes += describe_copy_change(platform, before, after)
         # keep the other platforms' evidence in the deck
         for platform, claims in previous.get("claims_by_platform", {}).items():
             if platform not in plan.platforms:
@@ -327,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     from campaignforge.config import ConfigError, get_settings
     from campaignforge.llm.factory import PROVIDERS, build_embedder, build_tool_provider
     from campaignforge.llm.tool_client import ToolLLMClient
+    from campaignforge.llm.tracker import CostTracker
     from campaignforge.memory.long_term import DEFAULT_PATH, MemoryError_
     from campaignforge.memory.short_term import DEFAULT_DIR, SessionError
     from campaignforge.run_campaign import image_provider as make_images
@@ -351,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = get_settings()
         provider = build_tool_provider(settings, args.provider)
-        client = ToolLLMClient(provider, max_retries=settings.max_retries)
+        tracker = CostTracker()
+        client = ToolLLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
         memory = None if args.no_memory else BrandMemory(args.memory)
         conversation = ConversationMemory(args.session, args.sessions_dir, client=client)
         grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider),
@@ -374,6 +393,12 @@ def main(argv: list[str] | None = None) -> int:
     for warning in result.warnings:
         print(f"WARNING: {warning}")
     print(f"Copy deck: {result.copy_deck}")
+    s = tracker.summary()  # the writer is one call per copy change (plus a retry if lines failed)
+    print("\n--- telemetry ---")
+    print(f"LLM calls      : {s.calls}")
+    print(f"tokens         : prompt={s.prompt_tokens} completion={s.completion_tokens} total={s.total_tokens}")
+    cost = f"${s.cost_usd:.6f}" if s.cost_complete else f"${s.cost_usd:.6f}+ (some prices unknown)"
+    print(f"equivalent cost: {cost}")
     from campaignforge.run_campaign import review_command
     note = "updated posts need approval again" if result.updated_posts else "no posts changed"
     print(f"Next: {review_command(result.copy_deck.parent)}   ({note})")

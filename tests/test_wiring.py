@@ -1,5 +1,6 @@
 """Checks that settings, .env.example, requirements, banner sizes and the CLI agree."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -167,3 +168,37 @@ def test_cli_claude_without_key_is_a_clear_error(monkeypatch, capsys):
     monkeypatch.delenv("CLAUDE_API_KEY", raising=False)
     assert run_cli(monkeypatch, ["--provider", "anthropic", "hello"]) == 1
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+def test_days_120_fails_cleanly_before_any_llm_call(monkeypatch, tmp_path, capsys):
+    """stage_blueprint re-validates its overrides (model_copy skipped validation), and the
+    run_campaign command rejects --days 120 with one line, before any model call."""
+    from campaignforge.llm.tool_client import ToolLLMClient
+    from campaignforge.orchestrator import CampaignError, stage_blueprint
+    from tests.rag_fakes import HALLUCINATED
+
+    class NoCalls:
+        name, model = "fake", "fake-model"
+
+        def stream(self, *a, **k):
+            raise AssertionError("the model was called")
+
+    client = ToolLLMClient(NoCalls(), sleep=lambda s: None)
+    for days in (0, 120):
+        with pytest.raises(CampaignError, match=rf"--days must be between 1 and 90 \(got {days}\)"):
+            stage_blueprint(client, "A campaign on LinkedIn", duration_days=days)
+
+    monkeypatch.setattr(cli, "build_tool_provider", lambda settings, name=None: NoCalls())
+    for mode in ("pipeline", "agent"):
+        code = run_cli(monkeypatch, ["--mode", mode, "--days", "120", "--output-dir", str(tmp_path / mode),
+                                     "A campaign on LinkedIn"])
+        err = capsys.readouterr().err.strip()
+        assert code == 1 and err == "Error: duration must be between 1 and 90 days"
+
+    class Blueprint(NoCalls):  # a valid override is still applied, and validated
+        def stream(self, *a, **k):
+            from campaignforge.llm.types import StreamChunk, Usage
+            yield StreamChunk(text=json.dumps(HALLUCINATED), usage=Usage())
+
+    bp = stage_blueprint(ToolLLMClient(Blueprint(), sleep=lambda s: None), "x", duration_days=90, budget_usd=6000)
+    assert (bp.duration_days, bp.total_budget_usd) == (90, 6000.0)

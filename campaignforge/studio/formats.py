@@ -1,0 +1,178 @@
+"""Platform deliverables built from the VERIFIED copy (Pillar 5, Asset & Copy Generator).
+
+LinkedIn  -> thought-leadership post + 1200x628 banner
+Instagram -> carousel copy (one slide per line) + caption + 1080x1080 square visual
+YouTube   -> 30-second ad script (timed beats) + 1280x720 thumbnail
+
+Why deterministic: every line here already passed the Pillar 3 copy checks (cited lines keep
+their [Doc Name, Page X] source for review). Re-wording them with a second LLM call would
+bring back the risk the gate removed, and cost quota. The writer is steered towards these
+formats with FORMAT_GUIDANCE (passed as context to BrandGrounder.ground), and the critic
+judges the result (platform_fit). This module imports no langgraph.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from campaignforge.orchestrator import strip_citations
+from campaignforge.rag.screen import normalise_copy
+from campaignforge.schemas.blueprint import CreativeBrief, Platform
+
+SCRIPT_SECONDS = 30
+# Assumption, not a platform rule: narration at about 150 words per minute (2.5 words/s).
+SPOKEN_WORDS_PER_SECOND = 2.5
+SCRIPT_MAX_WORDS = int(SCRIPT_SECONDS * SPOKEN_WORDS_PER_SECOND)  # 75
+MAX_CAROUSEL_SLIDES = 7  # app choice: cover + up to 5 content slides + CTA slide
+
+FORMAT_GUIDANCE: dict[Platform, str] = {
+    Platform.LINKEDIN: ("LinkedIn format: a thought-leadership post. Open the body with a clear point "
+                        "of view on the audience's problem, then 2-3 short professional sentences."),
+    Platform.INSTAGRAM: ("Instagram format: a carousel. Each body line becomes one slide, so write "
+                         "2-4 very short, punchy lines (one idea each)."),
+    Platform.YOUTUBE: (f"YouTube format: a {SCRIPT_SECONDS}-second ad script. The hook is spoken in "
+                       f"the first 5 seconds; the body lines are the voiceover; keep everything "
+                       f"under {SCRIPT_MAX_WORDS} spoken words."),
+}
+
+_CITATION = re.compile(r"\[[^\[\]]+, Page \d+\]")
+_HOOK_LINE = re.compile(r"^Hook \([^)]*\):\s*(.*)$")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_STRICT = ConfigDict(extra="forbid")
+
+
+class CarouselSlide(BaseModel):
+    model_config = _STRICT
+    number: int = Field(ge=1)
+    text: str
+    source: str | None = None  # "[Doc Name, Page X]" for a cited slide (review only)
+
+
+class ScriptBeat(BaseModel):
+    model_config = _STRICT
+    start_s: int = Field(ge=0)
+    end_s: int = Field(ge=1)
+    voiceover: str
+    on_screen: str = ""
+    source: str | None = None
+
+
+class PlatformDeliverable(BaseModel):
+    model_config = _STRICT
+    platform: Platform
+    format: Literal["thought_leadership_post", "carousel", "video_script_30s"]
+    post_text: str                       # LinkedIn post / Instagram caption / YouTube description
+    slides: list[CarouselSlide] = Field(default_factory=list)
+    script: list[ScriptBeat] = Field(default_factory=list)
+    script_words: int = 0
+    visual: Path | None = None
+    visual_kind: Literal["banner", "square visual", "thumbnail"]
+
+
+class _Parts(BaseModel):
+    model_config = _STRICT
+    hook: str = ""
+    body: list[str] = Field(default_factory=list)     # uncited sentences
+    cited: list[tuple[str, str]] = Field(default_factory=list)  # (text without citation, citation)
+    hashtags: list[str] = Field(default_factory=list)
+
+
+def split_post(primary_text: str) -> _Parts:
+    """Read the parts back out of the verified post text (see rag.pipeline._platform)."""
+    parts = _Parts()
+    for raw in primary_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        hook = _HOOK_LINE.match(line)
+        if hook:
+            parts.hook = hook[1].strip()
+        elif all(t.startswith("#") for t in line.split()):
+            parts.hashtags += line.split()
+        elif _CITATION.search(line):
+            cite = _CITATION.findall(line)[-1]
+            parts.cited.append((strip_citations(line).strip(), cite))
+        else:
+            parts.body += [s for s in _SENTENCE_SPLIT.split(normalise_copy(line)) if s]
+    return parts
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def linkedin_post(brief: CreativeBrief) -> str:
+    """Exactly what the publish queue receives (orchestrator._post_args)."""
+    return "\n\n".join([brief.headline, strip_citations(brief.primary_text), brief.cta])
+
+
+def instagram_carousel(brief: CreativeBrief, description: str = "") -> tuple[list[CarouselSlide], str]:
+    parts = split_post(brief.primary_text)
+    content: list[tuple[str, str | None]] = [(b, None) for b in parts.body]
+    content += [(text, cite) for text, cite in parts.cited]
+    room = MAX_CAROUSEL_SLIDES - 2
+    if len(content) > room:  # keep every cited line; drop the last uncited ones
+        cited = [c for c in content if c[1]]
+        plain = [c for c in content if not c[1]][:max(0, room - len(cited))]
+        content = (plain + cited)[:room]
+    texts = [(brief.headline, None), *content, (brief.cta, None)]
+    slides = [CarouselSlide(number=i, text=t, source=s) for i, (t, s) in enumerate(texts, start=1)]
+    caption = "\n\n".join(x for x in [description, " ".join(parts.hashtags)] if x)
+    return slides, caption or brief.headline
+
+
+def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
+    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s."""
+    parts = split_post(brief.primary_text)
+    hook = parts.hook or brief.headline
+    beats = [ScriptBeat(start_s=0, end_s=5, voiceover=hook, on_screen=brief.headline)]
+    if parts.cited:
+        text, cite = parts.cited[0]
+        if parts.body:
+            beats.append(ScriptBeat(start_s=5, end_s=20, voiceover=" ".join(parts.body)))
+        beats.append(ScriptBeat(start_s=20 if parts.body else 5, end_s=25, voiceover=text,
+                                on_screen=text, source=cite))
+    elif parts.body:
+        beats.append(ScriptBeat(start_s=5, end_s=25, voiceover=" ".join(parts.body)))
+    beats.append(ScriptBeat(start_s=25, end_s=SCRIPT_SECONDS, voiceover=brief.cta, on_screen=brief.cta))
+    return beats
+
+
+def build_deliverable(brief: CreativeBrief, *, description: str = "",
+                      visual: Path | None = None) -> PlatformDeliverable:
+    platform = brief.platform
+    if platform == Platform.LINKEDIN:
+        return PlatformDeliverable(platform=platform, format="thought_leadership_post",
+                                   post_text=linkedin_post(brief), visual=visual, visual_kind="banner")
+    if platform == Platform.INSTAGRAM:
+        slides, caption = instagram_carousel(brief, description)
+        return PlatformDeliverable(platform=platform, format="carousel", post_text=caption,
+                                   slides=slides, visual=visual, visual_kind="square visual")
+    script = youtube_script(brief)
+    return PlatformDeliverable(
+        platform=platform, format="video_script_30s",
+        post_text="\n\n".join([strip_citations(brief.primary_text), brief.cta]),
+        script=script, script_words=sum(_words(b.voiceover) for b in script),
+        visual=visual, visual_kind="thumbnail")
+
+
+def render_deliverable(d: PlatformDeliverable) -> list[str]:
+    """Markdown lines for the copy deck."""
+    title = {"thought_leadership_post": "LinkedIn thought-leadership post",
+             "carousel": "Instagram carousel", "video_script_30s": "YouTube 30-second ad script"}[d.format]
+    lines = [f"### {title}", f"- {d.visual_kind.capitalize()}: {d.visual or 'NOT CREATED'}"]
+    if d.format == "thought_leadership_post":
+        lines += ["", "```text", d.post_text, "```"]
+    elif d.format == "carousel":
+        lines += [f"- Slide {s.number}: {s.text}" + (f" {s.source}" if s.source else "") for s in d.slides]
+        lines += ["- Caption:", "", "```text", d.post_text, "```"]
+    else:
+        lines += ["", "| Time | Voiceover | On screen |", "| --- | --- | --- |"]
+        lines += [f"| {b.start_s}-{b.end_s}s | {b.voiceover}{(' ' + b.source) if b.source else ''} "
+                  f"| {b.on_screen} |" for b in d.script]
+        lines.append(f"- Spoken words: {d.script_words} (budget {SCRIPT_MAX_WORDS} at "
+                     f"{SPOKEN_WORDS_PER_SECOND} words/s, an assumption)")
+    return lines

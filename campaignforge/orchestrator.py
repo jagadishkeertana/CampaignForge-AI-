@@ -45,6 +45,9 @@ def strip_citations(text: str) -> str:
     return _CITATION.sub("", text)
 
 
+MAX_DURATION_DAYS = 90  # CampaignBlueprint.duration_days le=90
+
+
 class CampaignError(RuntimeError):
     """The run cannot continue. The message says why."""
 
@@ -297,7 +300,14 @@ def build_registry(output_dir: Path, image_provider: ImageProvider | None,
 
 def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | None = None,
                     duration_days: int | None = None, context: list[str] = ()) -> CampaignBlueprint:
-    """1. The blueprint (structured output from the model), with the caller's overrides."""
+    """1. The blueprint (structured output from the model), with the caller's overrides.
+
+    Overrides are checked before the LLM call and re-validated after it (model_copy would skip
+    validation: `--days 120` once reached the copy stage as a 120-day blueprint)."""
+    if duration_days is not None and not 1 <= duration_days <= MAX_DURATION_DAYS:
+        raise CampaignError(f"--days must be between 1 and {MAX_DURATION_DAYS} (got {duration_days}).")
+    if budget_usd is not None and not budget_usd > 0:  # also catches NaN
+        raise CampaignError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
     blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
     update: dict[str, Any] = {}
     if budget_usd is not None:
@@ -305,7 +315,7 @@ def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | 
     if duration_days is not None:
         update["duration_days"] = duration_days
     if update:
-        blueprint = blueprint.model_copy(update=update)
+        blueprint = type(blueprint).model_validate({**blueprint.model_dump(), **update})
     if not list(blueprint.creative_briefs):
         raise CampaignError("the blueprint has no creative briefs")
     return blueprint

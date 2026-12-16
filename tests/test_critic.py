@@ -568,3 +568,13 @@ def test_cited2_blocked_word_fix_survives_three_hard_failures(cited2_state):
     fixes = result[LI].fixes
     assert len(fixes) == 3 and result[LI].score == 5.0
     assert any("'predictable'" in f for f in fixes)
+
+
+def test_tone_rules_from_brand_memory_reach_the_critic_and_score_brand_tone(tmp_path):
+    tone = BrandRule(key="tone", platform="linkedin", value="executive and calm",
+                     statement="LinkedIn tone is executive and calm")
+    llm, provider = fake_llm(reply(rubric(LI, 7, brand_tone=0), rubric(IG), rubric(YT)))
+    result = critique(make_state(tmp_path), llm, brand_rules=[*RULES, tone])
+    assert "LinkedIn tone is executive and calm" in provider.calls[0]["prompt"]
+    assert "brand_tone: 2 = follows every brand rule and tone given" in provider.calls[0]["system"]
+    assert result[LI].rubric["brand_tone"] == 0 and not result[LI].passed
