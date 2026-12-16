@@ -73,11 +73,14 @@ class AssetCritique(BaseModel):
     rubric: dict[RubricKey, Annotated[int, Field(ge=0, le=2)]] = Field(default_factory=dict)
     fixes: list[str] = Field(default_factory=list, max_length=3)  # concrete edits for the reviser
     passed: bool
+    error: str | None = None  # set when the LLM rubric could not be obtained (critique failed)
 
     @model_validator(mode="after")
     def _hard_failures_cap_the_score(self) -> "AssetCritique":
         if self.hard_failures and self.score > HARD_FAILURE_SCORE_CAP:
             raise ValueError(f"score must be at most {HARD_FAILURE_SCORE_CAP} with hard failures")
+        if self.error is not None and self.passed:
+            raise ValueError("a failed critique cannot pass")
         return self
 
 

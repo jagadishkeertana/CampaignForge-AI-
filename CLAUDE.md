@@ -15,7 +15,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile.
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (723 passing on 2026-12-16). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (810 passing on 2026-12-16). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 
