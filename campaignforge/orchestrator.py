@@ -278,6 +278,144 @@ def render_copy_deck(
     return "\n".join(lines)
 
 
+# ---- stages -----------------------------------------------------------------------------
+# run_campaign() calls these in order: blueprint, copy (brand grounding), research,
+# schedule (budget), banners, queue, deck. Each takes what it needs and returns what it
+# made plus any warnings, so a Week 2 graph node can wrap one stage without the others.
+
+def build_registry(output_dir: Path, image_provider: ImageProvider | None,
+                   logo_path: Path | None, queue: PublishQueue) -> ToolRegistry:
+    """The deterministic tools used by the schedule, banner and queue stages."""
+    registry = ToolRegistry()
+    registry.register(build_budget_tool(output_dir=output_dir))
+    registry.register(
+        build_banner_tool(output_dir=output_dir, image_provider=image_provider, logo_path=logo_path)
+    )
+    registry.register(build_publish_tool(queue))
+    return registry
+
+
+def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | None = None,
+                    duration_days: int | None = None, context: list[str] = ()) -> CampaignBlueprint:
+    """1. The blueprint (structured output from the model), with the caller's overrides."""
+    blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
+    update: dict[str, Any] = {}
+    if budget_usd is not None:
+        update["total_budget_usd"] = float(budget_usd)
+    if duration_days is not None:
+        update["duration_days"] = duration_days
+    if update:
+        blueprint = blueprint.model_copy(update=update)
+    if not list(blueprint.creative_briefs):
+        raise CampaignError("the blueprint has no creative briefs")
+    return blueprint
+
+
+def stage_copy(grounder: BrandGrounder | None, client: ToolLLMClient, blueprint: CampaignBlueprint,
+               request: str, brand_color: str, context: list[str] = (),
+               ) -> tuple[CampaignBlueprint, Grounding | None, str, list[str]]:
+    """1b. Brand RAG: only verified copy goes further. Returns (blueprint, grounding, colour, warnings)."""
+    blueprint, grounding, brand_color = apply_grounding(
+        grounder, client, blueprint, request, brand_color, context)
+    return blueprint, grounding, brand_color, list(grounding.warnings) if grounding is not None else []
+
+
+def stage_research(client: ToolLLMClient, blueprint: CampaignBlueprint, request: str,
+                   searcher: Searcher, do_research: bool, grounding: Grounding | None,
+                   ) -> tuple[str, list[str]]:
+    """2. Research (optional, never fatal). Returns (notes, warnings)."""
+    warnings: list[str] = []
+    notes = research(client, blueprint, request, searcher) if do_research else ""
+    if notes.startswith(("Research unavailable", "Research stopped")):
+        warnings.append(notes)
+    if grounding is not None:
+        notes = grounding.filter_notes(notes)
+    return notes, warnings
+
+
+def stage_schedule(registry: ToolRegistry, blueprint: CampaignBlueprint,
+                   ) -> tuple[dict[str, Any], Path, dict[str, list[int]]]:
+    """3. Budget allocation and schedule.csv. Returns (budget data, schedule path, posting days)."""
+    budget = registry.execute(
+        ToolCall(
+            name="allocate_budget",
+            args={
+                "total_budget_usd": blueprint.total_budget_usd,
+                "duration_days": blueprint.duration_days,
+                "platforms": [_name(b.platform) for b in blueprint.creative_briefs],
+            },
+        )
+    )
+    if not budget.ok:
+        raise CampaignError(f"budget step failed: {budget.error}")
+    schedule_csv = Path(budget.data["schedule_csv"])
+    return budget.data, schedule_csv, _posting_days(schedule_csv)
+
+
+def stage_banners(registry: ToolRegistry, blueprint: CampaignBlueprint, brand_color: str,
+                  ) -> tuple[dict[str, str], list[str]]:
+    """4. Banners: one failure must not stop the others. Returns (platform -> path, warnings)."""
+    banners: dict[str, str] = {}
+    warnings: list[str] = []
+    for brief in blueprint.creative_briefs:
+        name = _name(brief.platform)
+        result = registry.execute(
+            ToolCall(
+                name="generate_banner",
+                args={
+                    "platform": name,
+                    "headline": brief.headline,
+                    "cta": brief.cta,
+                    "visual_prompt": brief.visual_prompt,
+                    "brand_color": brand_color,
+                },
+            )
+        )
+        if not result.ok:
+            warnings.append(f"{name} banner failed: {result.error}")
+            continue
+        banners[name] = result.data["path"]
+        if result.data["background_source"] != "flux":
+            warnings.append(f"{name} banner uses a {result.data['background_source']} background")
+    return banners, warnings
+
+
+def stage_queue(registry: ToolRegistry, blueprint: CampaignBlueprint,
+                posting_days: dict[str, list[int]], banners: dict[str, str], base_day: date, *,
+                max_posts_per_platform: int, post_hour: int, tz: tzinfo | None,
+                ) -> tuple[list[dict[str, Any]], list[str]]:
+    """5. Queue posts for approval (never approved here). Returns (posts, warnings)."""
+    posts: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for brief in blueprint.creative_briefs:
+        name = _name(brief.platform)
+        for day in posting_days.get(name, [])[:max_posts_per_platform]:
+            when = datetime.combine(base_day + timedelta(days=day - 1), time(post_hour), tzinfo=tz)
+            result = registry.execute(
+                ToolCall(name="schedule_post", args=_post_args(brief, when, banners.get(name)))
+            )
+            if not result.ok:
+                warnings.append(f"{name} post on day {day} not queued: {result.error}")
+                continue
+            posts.append(
+                {"post_id": result.data["post_id"], "platform": name,
+                 "when": result.data["scheduled_at_utc"], "status": result.data["status"]}
+            )
+    return posts, warnings
+
+
+def stage_deck(output_dir: Path, blueprint: CampaignBlueprint, budget: dict[str, Any],
+               banners: dict[str, str], posts: list[dict[str, Any]], notes: str,
+               warnings: list[str], generated: str, grounding: Grounding | None) -> Path:
+    """6. Files for the person: copy_deck.md, campaign_blueprint.json, grounding_report.json."""
+    deck = output_dir / "copy_deck.md"
+    _write_text(deck, render_copy_deck(
+        blueprint, budget, banners, posts, notes, warnings, generated, grounding))
+    _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
+    write_report(output_dir, grounding)
+    return deck
+
+
 def run_campaign(
     client: ToolLLMClient,
     request: str,
@@ -304,104 +442,28 @@ def run_campaign(
     queue = queue or default_queue(output_dir)
     tz = tz or now().astimezone().tzinfo
 
-    # 1. the blueprint (structured output from the model)
-    blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
-    update: dict[str, Any] = {}
-    if budget_usd is not None:
-        update["total_budget_usd"] = float(budget_usd)
-    if duration_days is not None:
-        update["duration_days"] = duration_days
-    if update:
-        blueprint = blueprint.model_copy(update=update)
-    briefs = list(blueprint.creative_briefs)
-    if not briefs:
-        raise CampaignError("the blueprint has no creative briefs")
-
-    # 1b. brand RAG: only verified copy goes further
-    blueprint, grounding, brand_color = apply_grounding(
+    blueprint = stage_blueprint(client, request, budget_usd=budget_usd,
+                                duration_days=duration_days, context=context)
+    blueprint, grounding, brand_color, found = stage_copy(
         grounder, client, blueprint, request, brand_color, context)
-    briefs = list(blueprint.creative_briefs)
-    if grounding is not None:
-        warnings.extend(grounding.warnings)
+    warnings += found
+    notes, found = stage_research(client, blueprint, request, searcher, do_research, grounding)
+    warnings += found
 
-    # 2. research (optional, never fatal)
-    notes = research(client, blueprint, request, searcher) if do_research else ""
-    if notes.startswith(("Research unavailable", "Research stopped")):
-        warnings.append(notes)
-    if grounding is not None:
-        notes = grounding.filter_notes(notes)
-
-    # 3. the tools, run directly: these steps are deterministic, so no model is needed
-    registry = ToolRegistry()
-    registry.register(build_budget_tool(output_dir=output_dir))
-    registry.register(
-        build_banner_tool(output_dir=output_dir, image_provider=image_provider, logo_path=logo_path)
-    )
-    registry.register(build_publish_tool(queue))
-
-    budget = registry.execute(
-        ToolCall(
-            name="allocate_budget",
-            args={
-                "total_budget_usd": blueprint.total_budget_usd,
-                "duration_days": blueprint.duration_days,
-                "platforms": [_name(b.platform) for b in briefs],
-            },
-        )
-    )
-    if not budget.ok:
-        raise CampaignError(f"budget step failed: {budget.error}")
-    schedule_csv = Path(budget.data["schedule_csv"])
-    posting_days = _posting_days(schedule_csv)
-
-    # 4. banners: one failure must not stop the others
-    banners: dict[str, str] = {}
-    for brief in briefs:
-        name = _name(brief.platform)
-        result = registry.execute(
-            ToolCall(
-                name="generate_banner",
-                args={
-                    "platform": name,
-                    "headline": brief.headline,
-                    "cta": brief.cta,
-                    "visual_prompt": brief.visual_prompt,
-                    "brand_color": brand_color,
-                },
-            )
-        )
-        if not result.ok:
-            warnings.append(f"{name} banner failed: {result.error}")
-            continue
-        banners[name] = result.data["path"]
-        if result.data["background_source"] != "flux":
-            warnings.append(f"{name} banner uses a {result.data['background_source']} background")
-
-    # 5. queue posts for approval (never approved here)
+    # the tools, run directly: these steps are deterministic, so no model is needed
+    registry = build_registry(output_dir, image_provider, logo_path, queue)
+    budget, schedule_csv, posting_days = stage_schedule(registry, blueprint)
+    banners, found = stage_banners(registry, blueprint, brand_color)
+    warnings += found
     base_day = start_date or (now().astimezone(tz).date() + timedelta(days=1))
-    posts: list[dict[str, Any]] = []
-    for brief in briefs:
-        name = _name(brief.platform)
-        for day in posting_days.get(name, [])[:max_posts_per_platform]:
-            when = datetime.combine(base_day + timedelta(days=day - 1), time(post_hour), tzinfo=tz)
-            result = registry.execute(
-                ToolCall(name="schedule_post", args=_post_args(brief, when, banners.get(name)))
-            )
-            if not result.ok:
-                warnings.append(f"{name} post on day {day} not queued: {result.error}")
-                continue
-            posts.append(
-                {"post_id": result.data["post_id"], "platform": name,
-                 "when": result.data["scheduled_at_utc"], "status": result.data["status"]}
-            )
+    posts, found = stage_queue(registry, blueprint, posting_days, banners, base_day,
+                               max_posts_per_platform=max_posts_per_platform,
+                               post_hour=post_hour, tz=tz)
+    warnings += found
 
-    # 6. files for the person
     generated = now().astimezone(tz).strftime("%Y-%m-%d %H:%M")
-    deck = output_dir / "copy_deck.md"
-    _write_text(deck, render_copy_deck(
-        blueprint, budget.data, banners, posts, notes, warnings, generated, grounding))
-    _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
-    write_report(output_dir, grounding)
+    deck = stage_deck(output_dir, blueprint, budget, banners, posts, notes, warnings,
+                      generated, grounding)
     return CampaignResult(
         blueprint, deck, schedule_csv, banners, posts, notes, warnings, grounding=grounding)
 

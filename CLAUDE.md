@@ -8,14 +8,14 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile.
 ## Hard rules
 - Week 1 code uses official SDKs only (google-genai, anthropic, openai, Pillow). No LangChain or LlamaIndex outside Week 2 orchestration.
 - Strict Pydantic (`extra="forbid"`), Python 3.11+, pytest for every change. No `eval()`.
-- Product claims only as verbatim PDF sentences with `[Doc Name, Page X]`, written by code. Never invent specs.
+- Every product claim is checked against verbatim cited facts ([Doc Name, Page X]) and the verbatim source is shown for review. `--copy-mode cited` is the default; `--copy-mode strict` keeps the verbatim-only gate. Never invent specs.
 - Never read, print or edit `.env`. Keys live there; `.env.example` must list every setting with empty keys.
 - Do not commit or push unless asked. Show `git diff` first.
 - Inspect `git status` and existing code before changing anything; keep existing behaviour and tests passing.
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (621 passing on 2026-12-15). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (723 passing on 2026-12-16). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 
@@ -26,7 +26,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile.
 - `campaignforge/orchestrator.py`, `campaign_agent.py`, `run_campaign.py`: one prompt -> campaign kit in `outputs/`.
 - `campaignforge/rag/`: ingest (sentence chunker, header removal), BM25 + FAISS + RRF (`store.py`), facts and claim gate (`facts.py`, `screen.py`, `pipeline.py`), `evaluate.py`, `sample_corpus.py`.
 - `campaignforge/memory/`: long-term brand rules (SQLite), short-term session memory, rule parser. `campaignforge/revise.py`: targeted multi-turn edits.
-- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`.
+- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`, `docs/WEEK2_PLAN.md`.
 
 ## Commands
 ```
@@ -39,9 +39,10 @@ python -m campaignforge.revise --session demo1 "Make the LinkedIn tone more exec
 python -m campaignforge.review
 ```
 
-## Status (2026-12-15)
+## Status (2026-12-16)
 - Pillars 1-4 built and tested. Live-verified: Gemini runs, RAG eval (hybrid hit@1 0.93, recall@5 1.00), memory across sessions, revise.
-- Open decision: Pillar 3 copy gate is very strict (approved vocabulary, questions/imperatives only); it rejects executive tone ("Lead with...", "maintain", "remove"). Options: keep, loosen, or cited-claim copy (recommended).
+- Copy gate decision made: Option C (cited-claim copy). Steps 1-2 committed as d5bad6c (checker, `rag/cited_copy.py`) and d79626c (wired into pipeline and revise, `--copy-mode`). RAG.md and MEMORY.md updates deferred to the Friday docs step.
+- Week 2 started from `docs/WEEK2_PLAN.md` (deadline Fri 2026-12-18).
 - Not yet done for the Week 1 deliverable: live Cloudflare FLUX backgrounds (credentials not in .env), a live web-research run (ddgs), README demo section, 5-minute video, GitHub push (repo jagadishkeertana/CampaignForge-AI-).
 - Leftovers to delete: `campaignforge/pillar3_update/`, `campaignforge/review.py.bak`, `probe_embed.py` (gitignored). Sample product "Zentrova" collides with a real company name; consider renaming.
 
