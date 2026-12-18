@@ -1,6 +1,28 @@
 import copy
+import os
 
 import pytest
+
+# The real TAVILY_API_KEY may be in .env. An environment variable wins over .env in
+# pydantic-settings, so this empties it for every Settings() the tests build: no test can read
+# the real key. Set before any test module imports the code.
+os.environ["TAVILY_API_KEY"] = ""
+
+
+@pytest.fixture(autouse=True)
+def no_real_tavily(monkeypatch):
+    """Every test: the one function that sends a real Tavily request fails the test instead.
+    Tests that exercise Tavily pass their own fake opener."""
+    import campaignforge.tools.search as search
+
+    def refuse(request, timeout):
+        # pytest.fail raises a BaseException, so no `except Exception` in the code under test
+        # (the backup searcher, the tool registry) can swallow it: the test fails.
+        pytest.fail(f"real Tavily request attempted to {request.full_url}", pytrace=False)
+
+    monkeypatch.setattr(search, "_tavily_post", refuse)
+    yield
+
 
 VALID_BLUEPRINT = {
     "campaign_name": "Pipeline Clarity Launch",

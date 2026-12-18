@@ -52,7 +52,7 @@ from campaignforge.rag.topics import feature_terms
 from campaignforge.revise import _sub_blueprint
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, Platform
 from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
-from campaignforge.studio.formats import (FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
+from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
                                           render_deliverable)
 from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
                                         RunConfig)
@@ -374,7 +374,7 @@ class Studio:
             note = ("No brand grounding: the copy is the unverified blueprint draft." if r == 0 else
                     "No brand grounding: weak copy cannot be rewritten safely; kept as it was.")
             return {"copy_round": r, "warnings": [note], "_status": "skipped", "_message": note}
-        context = [FORMAT_GUIDANCE[p] for p in targets]
+        context = [COPY_GUIDANCE, *(FORMAT_GUIDANCE[p] for p in targets)]
         language = request_language(cfg.request)
         if language:   # the claim checks read English only (preflight.language_notice)
             context.append(f"The request is in {language}. Write every line in English; "

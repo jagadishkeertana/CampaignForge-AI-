@@ -23,6 +23,7 @@ from campaignforge.tools.banner import (
     CloudflareFluxProvider,
     PlaceholderImageProvider,
 )
+from campaignforge.tools.search import searcher_from_settings
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -143,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             logo_path=args.logo,
             brand_color=args.brand_color,
             grounder=grounder,
+            searcher=searcher_from_settings(settings),
             **extra,
         )
         if conversation is not None:

@@ -12,6 +12,7 @@ judges the result (platform_fit). This module imports no langgraph.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Literal
@@ -37,6 +38,32 @@ FORMAT_GUIDANCE: dict[Platform, str] = {
                        f"the first 5 seconds; the body lines are the voiceover; keep everything "
                        f"under {SCRIPT_MAX_WORDS} spoken words."),
 }
+
+# Style only: the copy rules (no uncited product claims) stay in the writer's system prompt, and
+# no finished example lines are given: in a live run the writer copied three of them word for word.
+COPY_GUIDANCE = (
+    "Copy quality: the headline is 3 to 8 words and names one concrete problem or situation this audience "
+    "knows. It is never a bare topic (\"Operations leadership\") or a channel instruction (\"Watch now\", "
+    "\"Read more\"). Each platform gets a different headline. Hook and body speak to the reader as \"you\" or "
+    "\"your team\" about a specific moment in their working day; avoid empty truths such as \"Workflows require "
+    "clear steps.\" Useful headline shapes, to fill with this audience's own problem: a question about a "
+    "tedious task they still do by hand; an instruction to stop one specific annoyance; a question about "
+    "where a specific piece of work gets stuck. Use a different shape for each platform, and end a "
+    "question with a question mark. No full stop at the end of a headline.")
+
+_CHANNEL_HEADLINE = re.compile(
+    r"^(?:(?:watch|swipe|click|tap|scroll)\b.*|(?:read|learn|see|find out|discover) more|get started)[.!]?$", re.I)
+
+
+def headline_problem(headline: str) -> str | None:
+    """"empty": one word or a channel instruction, so it says nothing about the reader's problem.
+    "thin": two words, too short to name a problem. None: fine."""
+    text = " ".join(headline.split())
+    words = len(text.split())
+    if words <= 1 or _CHANNEL_HEADLINE.match(text):
+        return "empty"
+    return "thin" if words == 2 else None
+
 
 _CITATION = re.compile(r"\[[^\[\]]+, Page \d+\]")
 _HOOK_LINE = re.compile(r"^Hook \([^)]*\):\s*(.*)$")
@@ -104,6 +131,11 @@ def _words(text: str) -> int:
     return len(text.split())
 
 
+def _seconds(text: str) -> int:
+    """Whole seconds needed to speak `text`."""
+    return math.ceil(_words(text) / SPOKEN_WORDS_PER_SECOND)
+
+
 def linkedin_post(brief: CreativeBrief) -> str:
     """Exactly what the publish queue receives (orchestrator._post_args)."""
     return "\n\n".join([brief.headline, strip_citations(brief.primary_text), brief.cta])
@@ -125,15 +157,18 @@ def instagram_carousel(brief: CreativeBrief, description: str = "") -> tuple[lis
 
 
 def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
-    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s."""
+    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s. A longer proof line
+    starts earlier, as far as the spoken problem lines leave room (SPOKEN_WORDS_PER_SECOND)."""
     parts = split_post(brief.primary_text)
     hook = parts.hook or brief.headline
     beats = [ScriptBeat(start_s=0, end_s=5, voiceover=hook, on_screen=brief.headline)]
     if parts.cited:
         text, cite = parts.cited[0]
-        if parts.body:
-            beats.append(ScriptBeat(start_s=5, end_s=20, voiceover=" ".join(parts.body)))
-        beats.append(ScriptBeat(start_s=20 if parts.body else 5, end_s=25, voiceover=text,
+        problem = " ".join(parts.body)
+        proof_start = min(20, max(25 - _seconds(text), 5 + _seconds(problem))) if problem else 5
+        if problem:
+            beats.append(ScriptBeat(start_s=5, end_s=proof_start, voiceover=problem))
+        beats.append(ScriptBeat(start_s=proof_start, end_s=25, voiceover=text,
                                 on_screen=text, source=cite))
     elif parts.body:
         beats.append(ScriptBeat(start_s=5, end_s=25, voiceover=" ".join(parts.body)))

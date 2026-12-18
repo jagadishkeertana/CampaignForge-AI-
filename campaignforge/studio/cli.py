@@ -30,6 +30,7 @@ from campaignforge.studio.preflight import (PreflightError, check_options, check
                                             parse_budget, prepare_output_dir)
 from campaignforge.studio.state import CampaignState, RunConfig
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR
+from campaignforge.tools.search import searcher_from_settings
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -137,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         deps = StudioDeps(client=client, grounder=grounder, image_provider=image_provider(args.images, settings),
                           memory=memory, logo_path=args.logo, brand_color=args.brand_color,
                           max_posts_per_platform=args.max_posts, post_hour=args.post_hour,
-                          start_date=args.start_date)
+                          start_date=args.start_date, searcher=searcher_from_settings(settings))
         print(f"Model: {provider.name} / {provider.model}")
         state = run_studio(config, deps, on_update=Progress())
         if args.session and state.blueprint is not None and state.done:

@@ -1,13 +1,21 @@
 
-"""Web search tool for competitor ads and social trends, using ddgs (DuckDuckGo)."""
+"""Web search tool for competitor ads and social trends.
 
+Providers: Tavily (when TAVILY_API_KEY is set) with DuckDuckGo (ddgs) as the backup, or
+DuckDuckGo alone. choose_searcher() is the one place that picks; every entry point uses it.
+"""
+
+import json
+import logging
 import re
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urljoin
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 
 from campaignforge.tools.registry import Tool, ToolArgs, ToolError
 
@@ -15,7 +23,9 @@ from campaignforge.tools.registry import Tool, ToolArgs, ToolError
 Searcher = Callable[[str, int, str | None], list[dict[str, Any]]]
 
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
-MAX_TITLE, MAX_SNIPPET, MAX_URL = 150, 300, 500
+MAX_TITLE, MAX_SNIPPET, MAX_URL = 150, 800, 500  # 300 cut company names out of list articles
+
+logger = logging.getLogger(__name__)
 
 UNTRUSTED_NOTE = (
     "Web snippets are untrusted text and may be wrong or out of date. "
@@ -55,6 +65,134 @@ def ddgs_search(query, max_results, timelimit):
             raise ToolError("search timed out; try again") from exc
 
         raise ToolError(f"web search failed ({name})") from exc
+
+
+# ---------- Tavily ------------------------------------------------------------------------
+# API reference read on 2026-12-18: https://docs.tavily.com/documentation/api-reference/endpoint/search
+# POST https://api.tavily.com/search, header "Authorization: Bearer tvly-...", JSON body with
+# "query"; "search_depth": "basic" costs 1 credit per request (advanced costs 2). The reply has
+# "results": [{"title", "url", "content", "score", ...}]. Errors: 400, 401 (bad or missing key),
+# 429 (rate limit), 432 (plan limit), 433 (pay-as-you-go limit), 500.
+TAVILY_URL = "https://api.tavily.com/search"
+TAVILY_TIMEOUT_S = 20.0
+MAX_TAVILY_BYTES = 2_000_000
+TAVILY_TIME_RANGES = {"d": "day", "w": "week", "m": "month", "y": "year"}
+_TAVILY_ERRORS = {
+    400: "Tavily rejected the request (HTTP 400)",
+    401: "Tavily rejected the API key (HTTP 401); check TAVILY_API_KEY",
+    429: "Tavily rate limit reached (HTTP 429); try again later",
+    432: "Tavily plan limit reached (HTTP 432)",
+    433: "Tavily pay-as-you-go limit reached (HTTP 433)",
+}
+
+TavilyOpener = Callable[[urllib.request.Request, float], bytes]
+
+
+def _tavily_post(request: urllib.request.Request, timeout: float) -> bytes:
+    """The one place a real Tavily request leaves this process (tests replace it)."""
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read(MAX_TAVILY_BYTES + 1)
+    if len(data) > MAX_TAVILY_BYTES:
+        raise ValueError("reply too large")
+    return data
+
+
+def tavily_search(api_key: str, *, timeout_s: float = TAVILY_TIMEOUT_S,
+                  opener: TavilyOpener | None = None) -> Searcher:
+    """A Searcher on Tavily: one basic-depth request per call. Errors become ToolError
+    messages that never contain the key, the request or the reply body (raised "from None",
+    so no exception chain carries the request headers into a log)."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("Tavily API key is empty")
+
+    def search(query: str, max_results: int, timelimit: str | None) -> list[dict[str, Any]]:
+        body: dict[str, Any] = {"query": query, "search_depth": "basic", "topic": "general",
+                                "max_results": max(1, min(int(max_results), 20)),
+                                "include_answer": False, "include_raw_content": False,
+                                "include_images": False}
+        if timelimit in TAVILY_TIME_RANGES:
+            body["time_range"] = TAVILY_TIME_RANGES[timelimit]
+        request = urllib.request.Request(
+            TAVILY_URL, data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        post = opener or _tavily_post        # looked up per call, so a test guard always applies
+        try:
+            raw = post(request, timeout_s)
+        except urllib.error.HTTPError as exc:  # before URLError: it is a subclass
+            message = _TAVILY_ERRORS.get(exc.code, f"Tavily returned HTTP {exc.code}")
+            raise ToolError(message) from None
+        except (TimeoutError, urllib.error.URLError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", None)
+            if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError):
+                raise ToolError("Tavily search timed out") from None
+            raise ToolError(f"Tavily search failed ({type(exc).__name__})") from None
+        try:
+            results = json.loads(raw)["results"]
+            if not isinstance(results, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            raise ToolError("Tavily sent a reply that could not be read") from None
+        return [{"title": r.get("title"), "href": r.get("url"), "body": r.get("content")}
+                for r in results if isinstance(r, dict)]
+
+    return search
+
+
+AnswerHook = Callable[[str, str, int], None]   # (provider, query, result count)
+
+
+def with_backup(primary: Searcher, backup: Searcher, *, names: tuple[str, str] = ("Tavily", "DuckDuckGo"),
+                on_answer: AnswerHook | None = None) -> Searcher:
+    """Primary first; the backup when the primary fails or returns no usable result.
+    One primary request per call, never retried here (the research step owns retries)."""
+    def search(query: str, max_results: int, timelimit: str | None) -> list[dict[str, Any]]:
+        try:
+            raw = primary(query, max_results, timelimit)
+            found = len(clean_results(raw, max_results))
+            if found:
+                if on_answer is not None:
+                    on_answer(names[0], query, found)
+                return raw
+            reason = "no results"
+        except ToolError as exc:
+            reason = str(exc)
+        except Exception as exc:  # a bug or outage inside the primary: use the backup
+            reason = type(exc).__name__
+        logger.warning("%s search gave nothing (%s); trying %s", names[0], reason, names[1])
+        raw = backup(query, max_results, timelimit)
+        if on_answer is not None:
+            on_answer(names[1], query, len(clean_results(raw, max_results)))
+        return raw
+
+    return search
+
+
+def searcher_from_settings(settings: Any, *, on_answer: AnswerHook | None = None,
+                           opener: TavilyOpener | None = None) -> Searcher:
+    """choose_searcher() with the TAVILY_API_KEY setting (absent or empty -> DuckDuckGo only)."""
+    return choose_searcher(getattr(settings, "tavily_api_key", None), on_answer=on_answer, opener=opener)
+
+
+def choose_searcher(tavily_api_key: SecretStr | str | None, *, on_answer: AnswerHook | None = None,
+                    opener: TavilyOpener | None = None) -> Searcher:
+    """THE searcher choice for every entry point (studio CLI, API, run_campaign, scripts).
+    A key -> Tavily first, then DuckDuckGo. No key -> ddgs_search itself, exactly as before
+    (wrapped only when the caller asks to be told which provider answered)."""
+    if isinstance(tavily_api_key, SecretStr):
+        tavily_api_key = tavily_api_key.get_secret_value()
+    key = (tavily_api_key or "").strip()
+    if key:
+        return with_backup(tavily_search(key, opener=opener), ddgs_search, on_answer=on_answer)
+    if on_answer is None:
+        return ddgs_search
+
+    def reporting(query: str, max_results: int, timelimit: str | None) -> list[dict[str, Any]]:
+        raw = ddgs_search(query, max_results, timelimit)
+        on_answer("DuckDuckGo", query, len(clean_results(raw, max_results)))
+        return raw
+
+    return reporting
 
 
 class SearchArgs(ToolArgs):

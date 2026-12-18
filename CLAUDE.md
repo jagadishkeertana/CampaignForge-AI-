@@ -3,7 +3,8 @@
 Datanodes ML & AI Engineering internship. One prompt in ("Launch a 2-week lead-gen campaign
 for X across LinkedIn, Instagram and YouTube") -> research, cited copy, platform banners,
 budget schedule, queued posts. Week 1 = Pillars 1-4 on raw SDKs; Week 2 = LangGraph
-multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile.
+multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: next week
+(moved on 2026-12-18 from Fri 2026-12-18).
 
 ## Hard rules
 - Week 1 code uses official SDKs only (google-genai, anthropic, openai, Pillow). No LangChain or LlamaIndex outside Week 2 orchestration.
@@ -12,23 +13,28 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile.
 - Never read, print or edit `.env`. Keys live there; `.env.example` must list every setting with empty keys.
 - Do not commit or push unless asked. Show `git diff` first.
 - Inspect `git status` and existing code before changing anything; keep existing behaviour and tests passing.
+- Accuracy and verification come before speed: report something as working only if it was run and observed in this session; otherwise mark it NOT VERIFIED.
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (1378 passed, 0 xfailed on 2026-12-18). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (1581 passed on 2026-12-18, all offline with fakes; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 
 ## Map
 - `campaignforge/llm/`: provider wrappers (Gemini, Claude), retries, cost tracking, tool turns, `factory.py` (provider switch).
 - `campaignforge/schemas/blueprint.py`: `CampaignBlueprint`, `PLATFORM_SPECS` (1080x1080, 1200x628, 1280x720).
-- `campaignforge/tools/`: banner (Pillow; placeholder or Cloudflare FLUX), budget (deterministic, integer cents), search (ddgs), publisher (SQLite queue, approval required).
+- `campaignforge/tools/`: banner (Pillow; placeholder or Cloudflare FLUX), budget (deterministic, integer cents), search (Tavily first when `TAVILY_API_KEY` is set, ddgs/DuckDuckGo as backup; no key = DuckDuckGo only; `searcher_from_settings` is the one chooser), publisher (SQLite queue, approval required).
 - `campaignforge/orchestrator.py`, `campaign_agent.py`, `run_campaign.py`: one prompt -> campaign kit in `outputs/`.
 - `campaignforge/rag/`: ingest (sentence chunker, header removal), BM25 + FAISS + RRF (`store.py`), banned-topic lexicon (`topics.py`), facts and claim gate (`facts.py`, `screen.py`, `pipeline.py`), `evaluate.py`, `sample_corpus.py`.
 - `campaignforge/memory/`: long-term brand rules (SQLite), short-term session memory, rule parser. `campaignforge/revise.py`: targeted multi-turn edits.
 - `campaignforge/studio/` (Week 2, the only place langgraph is imported): `state.py`, `limits.py`, `critic.py` (hard checks + one LLM rubric call), `rubric.py` (anchors shared with the judge, fix cap 9, `cta_level`), `formats.py` (LinkedIn post, Instagram carousel, YouTube 30s script from verified lines), `graph.py` (supervisor graph, pure `decide()`/`route()`, transient-only retries), `preflight.py` (platform/budget/days/output-dir checks before any LLM call), `cli.py`.
 - `campaignforge/evals/` (Pillar 6): `schema.py` (`GoldenScenario`), `scenarios/*.json` (30), `metrics.py` (deterministic, no LLM), `judge.py` (one blind call per run, anchored rubric, status ok/pending/failed), `judge_check.py` (8 calibration assets), `ratelimit.py` (daily vs temporary, 60/120/300/600 s backoff, 30 min cap), `run.py` (interleaved, resumable, degraded-run redo), `report.py` (docs/BENCHMARK.md + benchmark.csv), `cli.py`.
-- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`, `docs/WEEK2_PLAN.md`.
+- `campaignforge/api/app.py` (Pillar 7): FastAPI. POST /campaigns (CLI preflight, 422 + message), GET /campaigns/{id} (status, current agent, events, copy, citations, research, schedule), /kit, /banners/{name}, /health; one run at a time; `CAMPAIGNFORGE_IMAGES` from the environment or `.env`.
+- `ui/streamlit_app.py`: Streamlit client of the API (`CAMPAIGNFORGE_API_URL`, default http://localhost:8000): form, progress polled every 2 s, banners beside their copy, research notes, schedule, zip download; banners cached with `st.cache_data`.
+- `Dockerfile` (python:3.11-slim, non-root `app`, fonts-dejavu-core, ports 8000/8501), `docker-compose.yml` (api + ui, `.env` at run time, `./outputs` mounted), `.dockerignore`. Never built yet.
+- `scripts/check_flux.py`: one live FLUX image to `outputs\flux_check.png`; prints size or a one-line error, never keys.
+- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`, `docs/WEEK2_PLAN.md`, `docs/BENCHMARK.md`, `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md` (each has a test that fails if a listed test is missing).
 
 ## Commands
 ```
@@ -45,16 +51,21 @@ python -m campaignforge.evals run --modes single,loop --repeats 3 --scenarios al
 python -m campaignforge.evals report --in outputs\eval1
 python -m campaignforge.evals rejudge --in outputs\eval1
 python -m campaignforge.evals judge-check
+python -m uvicorn campaignforge.api.app:app --port 8000
+python -m streamlit run ui\streamlit_app.py
+python scripts\check_flux.py
+docker compose up --build        (NOT VERIFIED: the image has never been built)
 ```
 
-## Status (2026-12-16)
-- Pillars 1-4 built and tested. Live-verified: Gemini runs, RAG eval (hybrid hit@1 0.93, recall@5 1.00), memory across sessions, revise.
-- Copy gate decision made: Option C (cited-claim copy). Steps 1-2 committed as d5bad6c (checker, `rag/cited_copy.py`) and d79626c (wired into pipeline and revise, `--copy-mode`). RAG.md and MEMORY.md updates deferred to the Friday docs step.
-- Week 2 started from `docs/WEEK2_PLAN.md` (deadline Fri 2026-12-18). Steps 1-3 built (step 1 ef65dde, step 2 378a5b6; step 3 uncommitted): critic and the Plan -> Create -> Critique -> Revise graph. Live Gemini run outputs\studio3: 2 revision rounds, Instagram 6->9, LinkedIn 7->6->10, 9 LLM calls. Step 3b (uncommitted): factual accuracy, with an IMPLIED_CLAIM hard check, the critic given the verified facts, harmful fixes dropped, and unsupported pain points and image prompts stripped; clause-to-test map in docs/PILLAR5_TRACEABILITY.md. Live: outputs\t5c (voice-cloning request: audio implications caught, removed, all pass in 1 round, cited pricing kept), outputs\t4b (emoji/number-one request: 10/10, no false flags). Step 3c (uncommitted): edge cases from outputs\p2-q8: pain points get only the implied-capability check in studio runs, unsupported features/platforms named, assumed budget/days stated first, --days 1-90 and --budget > 0 checked before any LLM call (exit 2), non-transient node errors not retried, existing output dir refused unless --overwrite (old queue kept as .bak.db). Step 3d (uncommitted): every studio post carries a cited product line (anchor fact from a product-name query, `BrandGrounder(ensure_product_line=True)`; NO_PRODUCT_LINE hard check), requested features also detected without the LLM (`preflight.find_requested_features`), merged with the critic's list. Step 4 Phase A (uncommitted): Pillar 6 golden suite (30 scenarios), metrics, judge, resumable runner, report; live smoke outputs\eval_smoke (2 scenarios x 2 modes x 1). Step 4 fixes (uncommitted, from outputs\eval_inspect): degraded-run status and redo, judge pending + rejudge --in, rate-limit backoff, judge anchors + judge-check, report split by loop revised vs 0 rounds. Full suite (30 x 2 x 3 = 180 runs) not yet run.
-- Step 4 Phase B (2026-12-17, uncommitted, tests/docs/data only under a code freeze for the live benchmark): offline fault injection (tests/test_faults_api.py, _garbage.py, _files.py, shared tests/fault_fakes.py), 10 live break-point scenarios in campaignforge/evals/scenarios_break/ (not run), docs/PILLAR6_TRACEABILITY.md + tests/test_pillar6_traceability.py; 4 bugs found and left as strict xfails (401 retried by the graph, `--budget inf` passes preflight, `evals run` does not check `--docs`, rejudge crashes on a corrupt state.json), listed under Known gaps.
-- Post-benchmark fixes (2026-12-17, uncommitted): the benchmark in docs/BENCHMARK.md ran on 8f4e841 + the uncommitted Pillar 6 code (snapshot outputs\eval1\code_snapshot_pre_fixes.zip), before these fixes. Fixed: `LLMPermanentError`/`LLMAuthError` (400/401/403/404) never retried, `evals run` exit 4 on a rejected key; `--budget` parsed as Decimal, cap `MAX_BUDGET_USD` = 10,000,000 in preflight and RunConfig; studio exit 1 naming the failed stage; `evals run` startup check (docs, index, key presence; exit 2); typed `load_state` (StateError), rejudge and report tolerate a corrupt state.json; CopyChecker blocks uncited absolute/outcome capability claims; missing RAG index stops the studio before any LLM call with the build command; real attempt count in "gave up" reasons. The 4 BUG xfails now pass. Needs a benchmark rerun to measure.
-- v3 fix round (2026-12-18, uncommitted, offline only; pipeline frozen after it): banned-topic brand rules (grounding, CopyChecker, critic BANNED_TOPIC), critic/judge shared anchors with a fix cap of 9, CTA anchors + `cta_specificity`, judge-flagged claims blocked (table in docs/PILLAR6_TRACEABILITY.md section d), LLM backoff 2/5/12/30 s with jitter and 4 retries (`LLM_BACKOFF_S`, `LLM_BACKOFF_JITTER`), Instagram/YouTube limits confirmed with source URLs (LinkedIn unconfirmed), request preflight (3-2000 chars/words, language and `--days` notices), $1 budgets without $0 rows, call-count backstop for degraded runs. v3 benchmark (outputs\eval3, outputs\break3) not run yet.
-- Not yet done for the Week 1 deliverable: live Cloudflare FLUX backgrounds (credentials not in .env), a live web-research run (ddgs), README demo section, 5-minute video, GitHub push (repo jagadishkeertana/CampaignForge-AI-).
+## Status (2026-12-18)
+- Pillars 1-7 built. Pillars 1-6 are committed (latest 8756353). Pillar 7 is uncommitted: `campaignforge/api/`, `ui/`, Docker files, `scripts/check_flux.py`, three-section research, FLUX designer tests, and the reviewer's fixes (research links, `CAMPAIGNFORGE_IMAGES` from `.env`, empty-headline cap of 7).
+- Verified offline: 1581 tests pass (2026-12-18, after the research fixes: one code-built fallback per empty search, product category from verified facts, PILLAR7 rows 31-32; then Tavily first with DuckDuckGo backup, competitor source check, empty-section warning, rows 33-35). Tavily is NOT VERIFIED live. Evals build StudioDeps without a searcher, so the benchmark still uses DuckDuckGo only. Clause-to-test maps: `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md`.
+- Verified live (Gemini `gemini-3.5-flash-lite`): Week 1 runs, RAG eval (hybrid hit@1 0.93, recall@5 1.00), memory across sessions, revise; studio loop `outputs\studio3`; benchmark v2 in `docs/BENCHMARK.md` (`outputs\eval2`, 32 runs, before the v3 fixes). FLUX: `scripts\check_flux.py` saved one 1024x1024 image (`outputs\flux_check.png`). Studio with web research `outputs\p7_live`: 3 research sections, 1 revision round, LinkedIn 8, Instagram 9, YouTube 8, all pass; placeholder banners (not FLUX); run before the headline fix (its YouTube headline was "Watch now").
+- Live UI run with FLUX banners: `outputs\api\20261218-093223-4769dc08100d`, 1 revision round, all 9/10; Platform trends empty (`scripts\check_research.py` traces why).
+- Docker: NOT VERIFIED. The image has never been built; build planned after live testing.
+- v3 benchmark: `outputs\eval3` holds 1 of 60 runs (started 2026-12-18 on 8756353, then stopped); `outputs\break3` not run. Rerun both on the final commit.
+- Pending, in order: (1) second live UI run (headlines, Platform trends), (2) Docker build and container checks, (3) v3 benchmark, (4) README, (5) 5-minute video, (6) GitHub push (repo jagadishkeertana/CampaignForge-AI-). Also open: `docs/RAG.md` and `docs/MEMORY.md` do not yet describe cited copy mode.
+- Benchmark rule: once the v3 benchmark starts, no changes to `campaignforge/` until it finishes.
 - Leftovers to delete: `campaignforge/pillar3_update/`, `campaignforge/review.py.bak`, `probe_embed.py` (gitignored). Sample product "Zentrova" collides with a real company name; consider renaming.
 
 ## How to work with me

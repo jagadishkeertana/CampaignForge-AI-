@@ -1,6 +1,6 @@
 # Week 2 Plan: Pillars 5-7 (critic loop, evals, multi-agent studio)
 
-For the Claude Code tab. Written 2026-12-15; deadline Fri 2026-12-18.
+For the Claude Code tab. Written 2026-12-15; deadline next week (moved on 2026-12-18 from Fri 2026-12-18).
 Read `CLAUDE.md` first. All hard rules there still apply (strict Pydantic, no `eval()`, no `.env` access,
 no commit or push unless asked, `python -m pytest -q` after every step, report only observed results).
 

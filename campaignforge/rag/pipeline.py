@@ -91,7 +91,19 @@ If "previous_rejections" is present, your last copy had those lines deleted for 
 given: write the copy again and fix them."""
 
 
+# "Where does work get stuck", "Are you ..."; not "How teams plan" or "What good handoffs look like".
+_AUXILIARY = r"(?:do|does|did|is|are|was|were|can|could|will|would|should|has|have)"
+_QUESTION = re.compile(
+    rf"^(?:(?:where|what|why|when|who|which|how)(?: (?:much|many|often|long))?\s+{_AUXILIARY}\s+\w+"
+    rf"|{_AUXILIARY}\s+(?:you|your|the|these|those|there)\b)", re.I)
 _TRAILING_EMOJI = re.compile("(\\s*[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]+)+$")
+
+
+def tidy_headline(text: str) -> str:
+    """A headline is a phrase: no single closing full stop; a question ends with "?"."""
+    if text.endswith(".") and text.count(".") == 1:
+        text = text[:-1]
+    return text + "?" if text and text[-1].isalnum() and _QUESTION.match(text) else text
 
 
 def end_sentence(text: str) -> str:
@@ -608,6 +620,7 @@ class BrandGrounder:
             return text
 
         headline = accept("headline", copy.headline if copy else "", SAFE_HEADLINE)
+        headline = tidy_headline(headline)
         preferred = rules.preferred_cta
         if preferred and checker is not None:
             failed = self._cited_reason(preferred, [], name, result, checker, cta=True)
@@ -674,6 +687,7 @@ class BrandGrounder:
             lines.append(" ".join(body))
 
         cited_shown: list[dict[str, Any]] = []
+        product_block = len(lines)   # where the cited product lines start
         length = sum(len(x) + 2 for x in lines)
         for line in cited_lines:
             if length + len(line.render()) + 1 > MAX_BODY_CHARS:
@@ -694,6 +708,8 @@ class BrandGrounder:
             lines.append("\n".join(claims))
         if self.ensure_product_line and not cited_shown and not claims:
             self._add_anchor(name, result, checker, lines, cited_shown, claims)
+        elif self.ensure_product_line and not self._names_product(result, cited_shown, claims):
+            self._add_anchor(name, result, checker, lines, cited_shown, claims, before=product_block)
 
         limit = rules.max_hashtags.get(name, 5)
         tags: list[str] = []
@@ -722,10 +738,41 @@ class BrandGrounder:
         return {"headline": headline, "primary_text": "\n\n".join(lines), "cta": cta}
 
     @staticmethod
+    def _names_product(result: Grounding, cited_shown: list[dict[str, Any]], claims: list[str]) -> bool:
+        """Does a shown product line name the product? True when the name is unknown (no
+        product-identity fact): then there is nothing to add."""
+        match = _IDENTITY.match(result.anchor.text) if result.anchor is not None else None
+        if match is None:
+            return True
+        return any(match[1].casefold() in text.casefold() for text in [c["text"] for c in cited_shown] + claims)
+
+    @staticmethod
     def _add_anchor(name: str, result: Grounding, checker: CopyChecker | None, lines: list[str],
-                    cited_shown: list[dict[str, Any]], claims: list[str]) -> None:
+                    cited_shown: list[dict[str, Any]], claims: list[str], before: int | None = None) -> None:
         """A post with no cited product line gets the anchor fact, verbatim, through the same
-        checks as a written line. Without an anchor nothing is invented: a warning only."""
+        checks as a written line. Without an anchor nothing is invented: a warning only.
+        `before` set: the post has product lines but none names the product ("The Team plan costs
+        ..." alone), so the anchor's first sentence opens that block of `lines`."""
+        if before is not None:
+            from campaignforge.memory.apply import banned_in
+            sentence = split_sentences(result.anchor.text)[0]
+            word = banned_in(sentence, result.rules.banned_words)
+            checked = checker.check(CitedLine(text=sentence, fact_ids=[result.anchor.fact_id])) if checker else None
+            if word or (checked is not None and not checked.ok):
+                why = f"it uses the banned word {word!r}" if word else checked.reason
+                result.warnings.append(f"{name}: no line names the product, and the product-identity fact "
+                                       f"could not be added ({why}).")
+                return
+            if checked is not None:
+                text = checked.render()
+                cited_shown.insert(0, {"text": text, "sources": list(checked.sources)})
+            else:  # strict mode: the whole fact, verbatim
+                text = result.anchor.render()
+                claims.insert(0, text)
+            lines[before] = f"{text}\n{lines[before]}"
+            result.warnings.append(f"{name}: no line named the product; the product-identity fact "
+                                   f"was added ({result.anchor.citation}).")
+            return
         anchor = result.anchor
         if anchor is None:
             result.warnings.append(f"{name}: the post has no cited product line, and the brand documents "

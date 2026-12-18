@@ -1,0 +1,30 @@
+# docker compose up --build   ->  API http://localhost:8000/docs   UI http://localhost:8501
+# Keys come from .env at run time (never copied into the image). ./outputs is mounted so the
+# container sees the RAG index (outputs/rag/index.npz) and the runs stay on your disk.
+services:
+  api:
+    build: .
+    image: campaignforge
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Asia/Kolkata}   # post times are local time; a container is UTC otherwise
+      # Banner backgrounds: placeholder (offline gradient) or flux (needs CLOUDFLARE_* in .env)
+      CAMPAIGNFORGE_IMAGES: ${CAMPAIGNFORGE_IMAGES:-placeholder}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./outputs:/app/outputs
+
+  ui:
+    image: campaignforge
+    command: ["python", "-m", "streamlit", "run", "ui/streamlit_app.py",
+              "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    environment:
+      CAMPAIGNFORGE_API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    healthcheck:
+      disable: true
+    depends_on:
+      api:
+        condition: service_healthy

@@ -78,13 +78,30 @@ def test_p2b_gets_the_anchor_fact_cited_on_both_platforms(tmp_path, brand):
     assert state.blueprint.target_audience.pain_points == P2_PAINS
 
 
-def test_the_writer_choice_wins_over_the_anchor(tmp_path, brand):
-    """The anchor is only a fallback: a post that cites a relevant fact gets nothing added."""
+def test_the_writer_choice_is_kept_and_the_product_is_named_first(tmp_path, brand):
+    """Rule changed 2026-12-19: 26 of 93 saved posts cited a fact such as the price but never said
+    what the product is (live run 186936b78e5c). The writer's fact stays; the product-identity
+    sentence now opens the product lines, with its citation."""
+    bp = blueprint(P2_PAINS, ("linkedin", "youtube"))
+    state, _ = run(tmp_path, brand, P2_REQUEST, bp=bp, copy=copy_reply({"linkedin": ["F2"], "youtube": ["F2"]}))
+    for p in (LI, YT):
+        lines = cited(state, p)
+        assert len(lines) == 2 and lines[0] == ANCHOR and "Zentrova" not in lines[1]
+        assert state.grounding.cited_lines_by_platform[p.value][0].sources == [ANCHOR_SOURCE]
+        assert state.critiques[p].hard_failures == []
+    script = state.deliverables[YT].script
+    assert any("Zentrova Flow is a workflow automation product" in b.voiceover for b in script)
+    assert script[-1].end_s == 30 and all(a.end_s == b.start_s for a, b in zip(script, script[1:]))
+    assert any("linkedin: no line named the product; the product-identity fact was added" in w
+               for w in state.warnings)
+
+
+def test_nothing_is_added_when_a_product_line_already_names_the_product(tmp_path, brand):
     bp = blueprint(P2_PAINS, ("linkedin",))
-    state, _ = run(tmp_path, brand, P2_REQUEST, bp=bp, copy=copy_reply({"linkedin": ["F2"]}))
-    lines = cited(state, LI)
-    assert len(lines) == 1 and lines[0] != ANCHOR
-    assert not any("product-identity fact was added" in w for w in state.warnings)
+    state, _ = run(tmp_path, brand, P2_REQUEST, bp=bp, copy=copy_reply({"linkedin": ["F1", "F2"]}))
+    text = " ".join(cited(state, LI))
+    assert text.count("Zentrova Flow is a") == 1
+    assert not any("named the product" in w for w in state.warnings)
 
 
 @pytest.fixture(scope="module")

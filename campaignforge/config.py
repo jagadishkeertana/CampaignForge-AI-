@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     # Optional: real banner backgrounds via Cloudflare Workers AI (FLUX)
     cloudflare_account_id: str | None = None
     cloudflare_api_token: SecretStr | None = None
+    # API / UI banner backgrounds: placeholder or flux (checked in api/app.py). The CLI uses --images.
+    campaignforge_images: str = "placeholder"
+    # Optional: web research through Tavily first, DuckDuckGo as the backup (tools/search.py).
+    # Empty -> DuckDuckGo only, as before. Never logged or written to any output.
+    tavily_api_key: SecretStr | None = None
 
     @field_validator("llm_backoff_s")
     @classmethod

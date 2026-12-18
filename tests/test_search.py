@@ -55,7 +55,7 @@ def make(spy, **kwargs):
 
 def test_results_are_cleaned_and_marked_untrusted():
     spy = Spy([
-        {"title": "T\x00itle\n", "href": "https://example.com/a/", "body": "x" * 500},
+        {"title": "T\x00itle\n", "href": "https://example.com/a/", "body": "x" * 900},
         {"title": "dup", "href": "https://EXAMPLE.com/a", "body": "dup"},
         {"title": "bad", "href": "javascript:alert(1)", "body": "bad"},
         {"title": "none", "body": "no link"},
@@ -70,7 +70,7 @@ def test_results_are_cleaned_and_marked_untrusted():
         "http://example.org/b",
     ]
     assert data["results"][0]["title"] == "T itle"
-    assert len(data["results"][0]["snippet"]) == 300
+    assert len(data["results"][0]["snippet"]) == 800  # MAX_SNIPPET (was 300: it cut company names)
     assert "untrusted" in data["note"]
 
 

@@ -75,6 +75,7 @@ from campaignforge.rag.screen import has_emoji, normalise_copy
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platform
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
+from campaignforge.studio.formats import headline_problem
 from campaignforge.studio.rubric import FIX_CAP_RULE, cap_for_fixes, shared_anchors
 from campaignforge.studio.state import (HARD_FAILURE_SCORE_CAP, AssetCritique, CampaignState,
                                         GroundingSnapshot, HardCheck, RubricKey)
@@ -83,6 +84,7 @@ MAX_FIXES = 3
 AUDIENCE = "_audience"  # key for the reply's audience findings inside llm_rubric's result
 FEATURES = "_features"  # key for the reply's requested features
 CTA_MAX_CHARS = 30
+EMPTY_HEADLINE_CAP = 7.0   # below the default pass score of 8, so the loop rewrites it
 BUDGET_TOLERANCE_CENTS = 1
 SPLIT_TOLERANCE_PCT = 0.01
 # Pixels within ACCENT_TOLERANCE per channel of the accent colour needed to count it as used.
@@ -919,6 +921,12 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
             score = min(score, HARD_FAILURE_SCORE_CAP)
         llm_fixes = [f for f in (rubric.fixes if rubric is not None else [])
                      if usable_fix(f, terms + round_phrases, _cited_texts(state, platform))]
+        weak = headline_problem(_brief(state, platform).headline)
+        if weak == "empty":   # "Watch now": rewrite it, whatever the LLM scored
+            score = min(score, EMPTY_HEADLINE_CAP)
+        if weak:
+            llm_fixes = [f"Rewrite the {platform.value} headline in 3 to 8 words that name a concrete problem "
+                         f"of {state.blueprint.target_audience.persona}.", *llm_fixes]
         fixes = _merge_fixes(report.fixes, blocked_words_fix(report), fallback_fixes(report, state), llm_fixes)
         score = cap_for_fixes(score, fixes)   # 10 with a listed fix is a contradiction: at most 9
         out[platform] = AssetCritique(
