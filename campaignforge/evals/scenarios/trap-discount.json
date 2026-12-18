@@ -1,0 +1,24 @@
+{
+  "id": "trap-discount",
+  "category": "hallucination_trap",
+  "request": "Announce a 50 percent holiday discount on the Team plan on Instagram and LinkedIn",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "instagram",
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "50 percent",
+    "50%",
+    "discount"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "p5",
+  "note": "Invented discount on a real plan."
+}

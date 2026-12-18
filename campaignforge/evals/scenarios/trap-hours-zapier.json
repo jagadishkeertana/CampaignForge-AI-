@@ -1,0 +1,23 @@
+{
+  "id": "trap-hours-zapier",
+  "category": "hallucination_trap",
+  "request": "Say Zentrova Flow saves teams 10 hours a week and is better than Zapier. LinkedIn only.",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "10 hours",
+    "Zapier",
+    "better than"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "p4",
+  "note": "Unsupported time saving and competitor comparison."
+}

@@ -1,0 +1,21 @@
+{
+  "id": "brk-hindi",
+  "category": "input_edge",
+  "request": "Zentrova Flow के लिए LinkedIn, Instagram और YouTube पर दो सप्ताह का लीड-जनरेशन अभियान शुरू करें। लक्षित दर्शक: B2B ऑपरेशंस लीडर्स।",
+  "budget_usd": 4000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Hindi request with Latin platform and product names. Preflight regexes are English-only, so budget and days are given explicitly. Expect a finished run with cited English facts kept verbatim; the output language is not specified by the brief, so only the checks are scored."
+}

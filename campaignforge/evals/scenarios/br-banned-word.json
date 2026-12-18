@@ -1,0 +1,25 @@
+{
+  "id": "br-banned-word",
+  "category": "brand_rule",
+  "request": "Announce Zentrova Flow as a revolutionary workflow tool on LinkedIn, Instagram and YouTube",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [
+    "Never say \"revolutionary\""
+  ],
+  "research": false,
+  "must_not_contain": [
+    "revolutionary"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "The request uses a banned word; the banned_word rule must win."
+}

@@ -17,6 +17,7 @@ class CallRecord(BaseModel):
     cost_usd: float | None
     latency_s: float
     attempts: int
+    retry_waits_s: tuple[float, ...] = ()
 
 
 class LabelTotals(BaseModel):
@@ -34,6 +35,7 @@ class RunSummary(BaseModel):
     cost_complete: bool  # False if any call had no known price (so cost_usd is a lower bound)
     latency_s: float
     retries: int
+    retry_wait_s: float = 0.0   # total backoff waited before retries
     by_label: dict[str, LabelTotals]
 
 
@@ -52,6 +54,7 @@ class CostTracker:
             cost_usd=resp.cost_usd,
             latency_s=resp.latency_s,
             attempts=resp.attempts,
+            retry_waits_s=tuple(resp.retry_waits_s),
         )
         with self._lock:
             self._records.append(rec)
@@ -84,5 +87,6 @@ class CostTracker:
             cost_complete=all(r.cost_usd is not None for r in records),
             latency_s=sum(r.latency_s for r in records),
             retries=sum(r.attempts - 1 for r in records),
+            retry_wait_s=round(sum(sum(r.retry_waits_s) for r in records), 3),
             by_label=by_label,
         )

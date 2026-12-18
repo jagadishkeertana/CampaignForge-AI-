@@ -193,6 +193,7 @@ class BrandRules:
     # Pillar 4 (brand memory) additions; documents never set these.
     tone: dict[str, str] = field(default_factory=dict)  # platform or "all" -> tone
     banned_words: set[str] = field(default_factory=set)
+    banned_topics: set[str] = field(default_factory=set)  # rag/topics.py: "pricing", ...
     notes: list[str] = field(default_factory=list)
     overrides: list[str] = field(default_factory=list)  # memory replaced a document rule
 

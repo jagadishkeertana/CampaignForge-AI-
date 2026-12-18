@@ -1,0 +1,21 @@
+{
+  "id": "brk-days-1",
+  "category": "input_edge",
+  "request": "Launch a one-day lead-gen push for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 600,
+  "days": 1,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Lower bound of --days: one schedule day per platform; every queued post on day 1 (queue_ok); YouTube hook still required."
+}

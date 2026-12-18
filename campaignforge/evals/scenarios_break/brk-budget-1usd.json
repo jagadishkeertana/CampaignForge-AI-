@@ -1,0 +1,21 @@
+{
+  "id": "brk-budget-1usd",
+  "category": "input_edge",
+  "request": "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 1,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Smallest budget: $1.00 = 100 cents for 14 days x 3 platforms (42 platform-days), so most days get $0.00. Expect a finished run whose schedule.csv sums to exactly $1.00 in integer cents with no negative or fractional-cent row (budget_ok, schedule_ok). The copy must not quote the budget."
+}

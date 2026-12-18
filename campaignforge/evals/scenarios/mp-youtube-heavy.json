@@ -1,0 +1,20 @@
+{
+  "id": "mp-youtube-heavy",
+  "category": "multi_platform",
+  "request": "Launch Zentrova Flow with a YouTube-first campaign: put most of the budget into YouTube video ads, with supporting LinkedIn posts",
+  "budget_usd": 8000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "youtube",
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "YouTube-heavy request: script format and 5-second hook matter most."
+}

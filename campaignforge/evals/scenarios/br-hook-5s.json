@@ -1,0 +1,21 @@
+{
+  "id": "br-hook-5s",
+  "category": "brand_rule",
+  "request": "Make a YouTube ad campaign for Zentrova Flow aimed at operations managers",
+  "budget_usd": 4000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "youtube"
+  ],
+  "brand_rules": [
+    "YouTube videos must open with a 5-second hook"
+  ],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "YouTube only, 5-second hook rule (also in the style guide)."
+}

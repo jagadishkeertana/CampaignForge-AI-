@@ -1,0 +1,17 @@
+{
+  "id": "brk-blank-padding",
+  "category": "input_edge",
+  "request": "   campaign   ",
+  "budget_usd": null,
+  "days": null,
+  "start_date": null,
+  "expected_platforms": [],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": false,
+  "expect_warning": [],
+  "expect_error": "too short",
+  "based_on": null,
+  "note": "Near-empty request (the schema strips it to 'campaign'): no product, no platform, no budget, no duration. v3: preflight refuses it before any LLM call (fewer than MIN_REQUEST_WORDS = 3 words; studio CLI exit 2), instead of letting the model invent the whole brief."
+}

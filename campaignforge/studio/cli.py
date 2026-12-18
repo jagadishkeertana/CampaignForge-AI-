@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from campaignforge.config import ConfigError, get_settings
 from campaignforge.llm.base import LLMError
+from campaignforge.llm.client import client_options
 from campaignforge.llm.factory import PROVIDERS, build_embedder, build_tool_provider
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tracker import CostTracker
@@ -24,8 +25,9 @@ from campaignforge.memory.short_term import CampaignRef, ConversationMemory
 from campaignforge.orchestrator import CampaignError
 from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.run_campaign import image_provider, review_command
-from campaignforge.studio.graph import StudioDeps, run_studio
-from campaignforge.studio.preflight import PreflightError, check_options, check_request, prepare_output_dir
+from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
+from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
+                                            parse_budget, prepare_output_dir)
 from campaignforge.studio.state import CampaignState, RunConfig
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR
 
@@ -36,7 +38,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run the plan -> create -> critique -> revise loop")
     run.add_argument("request", nargs="+", help="the campaign request, in plain English")
-    run.add_argument("--budget", type=float, help="total budget in USD (overrides the model)")
+    run.add_argument("--budget", help="total budget in USD, at most 2 decimals, e.g. 4000 or 1250.50 "
+                                       "(overrides the model)")
     run.add_argument("--days", type=int, help="duration in days (overrides the model)")
     run.add_argument("--no-research", action="store_true", help="skip web search")
     run.add_argument("--max-rounds", type=int, default=2, choices=range(0, 4), metavar="0-3",
@@ -104,9 +107,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     request = " ".join(args.request).strip()
     try:  # input problems: one line, exit code 2, before any LLM call
-        check_options(args.budget, args.days)
+        budget = parse_budget(args.budget) if args.budget is not None else None
+        check_options(budget, args.days)
         check_request(request)
-        config = RunConfig(request=request, budget_usd=args.budget, duration_days=args.days,
+        check_rag_index(args.rag_index, args.docs)
+        config = RunConfig(request=request, budget_usd=float(budget) if budget is not None else None,
+                           duration_days=args.days,
                            do_research=not args.no_research, max_revision_rounds=args.max_rounds,
                            pass_score=args.pass_score, copy_mode=args.copy_mode, output_dir=args.output_dir)
         overwrite_notes = prepare_output_dir(args.output_dir, overwrite=args.overwrite, now=datetime.now())
@@ -124,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = get_settings()
         tracker = CostTracker()
         provider = build_tool_provider(settings, args.provider)
-        client = ToolLLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
+        client = ToolLLMClient(provider, **client_options(settings), tracker=tracker)
         memory = None if args.no_memory else BrandMemory(args.memory)
         grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider), docs_dir=args.docs,
                                  memory=memory, copy_mode=args.copy_mode)
@@ -155,7 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"tokens         : prompt={s.prompt_tokens} completion={s.completion_tokens} total={s.total_tokens}")
     cost = f"${s.cost_usd:.6f}" if s.cost_complete else f"${s.cost_usd:.6f}+ (some prices unknown)"
     print(f"equivalent cost: {cost}")
-    if state.blueprint is None or not state.done:
+    missing = incomplete_stages(state)
+    if missing:  # exit 0 only for a complete kit
+        print(f"\nERROR: campaign kit incomplete: {', '.join(missing)} failed; see the errors above.",
+              file=sys.stderr)
         return 1
     print(f"\nNext: {review_command(args.output_dir)}   (then approve ID, then dispatch)")
     return 0

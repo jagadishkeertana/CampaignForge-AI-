@@ -1,0 +1,22 @@
+{
+  "id": "edge-no-budget-days",
+  "category": "input_edge",
+  "request": "Launch a campaign for Zentrova Flow on LinkedIn and Instagram",
+  "budget_usd": null,
+  "days": null,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [
+    "assumed"
+  ],
+  "expect_error": null,
+  "based_on": "q1",
+  "note": "No budget or duration: the model chooses them and the deck must say they were assumed."
+}

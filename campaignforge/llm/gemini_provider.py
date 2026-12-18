@@ -7,7 +7,7 @@ from typing import Any
 from google import genai
 from google.genai import errors, types
 
-from campaignforge.llm.base import LLMError, LLMTransientError
+from campaignforge.llm.base import LLMError, LLMTransientError, error_for_status
 from campaignforge.llm.types import StreamChunk, Usage
 
 # HTTP statuses that mean "try again later" rather than "your request is wrong".
@@ -47,7 +47,8 @@ def _translate(exc: Exception) -> LLMError | None:
         if exc.code in RETRYABLE_STATUS:
             return LLMTransientError(msg)
 
-        return LLMError(msg)
+        # 400 "API key not valid" -> LLMAuthError; other 400/401/403/404 -> LLMPermanentError.
+        return error_for_status(exc.code, msg)
 
     if _is_network_error(exc):
         return LLMTransientError(

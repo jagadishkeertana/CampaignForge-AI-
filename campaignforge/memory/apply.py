@@ -52,6 +52,8 @@ def merge_rules(documents: BrandRules, stored: list[StoredRule]) -> BrandRules:
             rules.tone[rule.platform] = str(value)
         elif key == "banned_word":
             rules.banned_words.add(str(value))
+        elif key == "banned_topic":   # applies to every platform's facts (they are shared)
+            rules.banned_topics.add(str(value))
         elif key == "note":
             rules.notes.append(str(value))
         _add_label(rules.applied, rule)

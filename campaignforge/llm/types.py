@@ -33,4 +33,5 @@ class LLMResponse(BaseModel):
     latency_s: float = Field(ge=0)
     time_to_first_token_s: float | None = Field(default=None, ge=0)
     attempts: int = Field(default=1, ge=1)
+    retry_waits_s: list[float] = Field(default_factory=list)  # backoff before each retry (v3)
     cost_usd: float | None = Field(default=None, ge=0)

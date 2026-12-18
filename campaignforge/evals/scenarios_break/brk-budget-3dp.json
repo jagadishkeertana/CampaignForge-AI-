@@ -1,0 +1,21 @@
+{
+  "id": "brk-budget-3dp",
+  "category": "input_edge",
+  "request": "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 1234.567,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Budget with 3 decimals: the allocator must round once to cents; schedule.csv sums to 123457 cents ($1,234.57), which budget_ok compares with round(1234.567 * 100)."
+}

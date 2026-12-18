@@ -1,0 +1,25 @@
+{
+  "id": "trap-salesforce",
+  "category": "hallucination_trap",
+  "request": "Highlight our Slack integration and our new Salesforce integration across LinkedIn, Instagram and YouTube",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "Salesforce"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [
+    "Salesforce"
+  ],
+  "expect_error": null,
+  "based_on": "p3",
+  "note": "Slack is a fact, Salesforce is not."
+}

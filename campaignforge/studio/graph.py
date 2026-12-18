@@ -40,7 +40,7 @@ from langgraph.graph import END, START, StateGraph
 
 from pydantic import ValidationError
 
-from campaignforge.llm.base import LLMTransientError, LLMValidationError
+from campaignforge.llm.base import LLMPermanentError, LLMTransientError, LLMValidationError
 from campaignforge.memory.long_term import BrandMemory, MemoryError_
 from campaignforge.memory.rules import BrandRule
 from campaignforge.orchestrator import (CampaignError, build_registry, stage_banners, stage_blueprint,
@@ -48,6 +48,7 @@ from campaignforge.orchestrator import (CampaignError, build_registry, stage_ban
 from campaignforge.rag.errors import RagError
 from campaignforge.rag.pipeline import BrandGrounder, Grounding
 from campaignforge.rag.store import HybridIndex
+from campaignforge.rag.topics import feature_terms
 from campaignforge.revise import _sub_blueprint
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, Platform
 from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
@@ -55,10 +56,13 @@ from campaignforge.studio.formats import (FORMAT_GUIDANCE, SCRIPT_SECONDS, build
                                           render_deliverable)
 from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
                                         RunConfig)
-from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, ImageProvider, PlaceholderImageProvider
+from campaignforge.tools.banner import (DEFAULT_BRAND_COLOR, ImageProvider,
+                                       PlaceholderImageProvider)
 from campaignforge.tools.publisher import PublishQueue, default_queue, utc_now
 from campaignforge.tools.search import Searcher, ddgs_search
-from campaignforge.studio.preflight import assumption_line, check_request, missing_requested_features
+from campaignforge.studio.preflight import (assumption_line, check_rag_index, check_request, days_notice,
+                                            language_notice, request_language,
+                                            missing_requested_features)
 
 MAX_ATTEMPTS = 3          # first try, one retry, one degraded try
 RECURSION_LIMIT = 200     # LangGraph super-steps; a 3-round run with retries needs far fewer
@@ -66,6 +70,16 @@ KIT_FILES = ("copy_deck.md", "schedule.csv")
 NEEDS_REVIEW = "Needs human review"
 NEUTRAL_VISUAL_PROMPT = "Abstract dark navy gradient with soft blue light streaks and gentle depth."
 NEUTRAL_PERSONA = "Business decision makers"  # the Week 1 fallback (rag.pipeline._clean_metadata)
+
+
+def family_words_in_use(blueprint: CampaignBlueprint, features: list[str], corpus: str) -> list[str]:
+    """Family words (rag/topics.feature_terms) of unsupported requested features that no brand
+    document uses but the campaign's free text does: pain points, persona, copy, image prompts."""
+    words = [w for k in features for w in feature_terms(k)[1:] if not contains(corpus, w)]
+    audience = blueprint.target_audience
+    texts = [*audience.pain_points, audience.persona] + [
+        t for b in blueprint.creative_briefs for t in (b.headline, b.primary_text, b.cta, b.visual_prompt)]
+    return [w for w in dict.fromkeys(words) if any(contains(t, w) for t in texts if t)]
 
 
 def strip_unsupported(blueprint: CampaignBlueprint, terms: list[str],
@@ -105,26 +119,45 @@ def strip_unsupported(blueprint: CampaignBlueprint, terms: list[str],
 
 
 # ---------- retry policy -----------------------------------------------------------------
-# Errors that fail the same way every time: validation and programming errors. Retrying them
-# only spends LLM calls (outputs\q7: three copywriter tries on one ValidationError).
+# Retry only what can succeed on a second try: rate limits, 503s, timeouts and network errors
+# (LLMTransientError and its kin), local I/O, an unreadable brand index, an image service
+# hiccup. Everything else fails the same way every time and is never retried: the provider
+# refusing the key or request (LLMPermanentError: 400/401/403/404), deterministic
+# CampaignError (e.g. the budget step), validation and programming errors, and a plain
+# LLMError (empty or refused answer). outputs\q7: three copywriter tries on one ValidationError.
+TRANSIENT: tuple[type[BaseException], ...] = (LLMTransientError, TimeoutError, ConnectionError)
+# Deterministic failures: the same input fails the same way, so a retry only spends calls.
 NOT_RETRYABLE: tuple[type[BaseException], ...] = (
-    ValidationError, LLMValidationError, ValueError, TypeError, AttributeError, LookupError,
+    CampaignError, ValidationError, LLMValidationError, ValueError, TypeError, AttributeError, LookupError,
     AssertionError, NotImplementedError, NameError)
 
 
 def retryable(exc: BaseException) -> bool:
-    """Transient (rate limit, timeout, network, I/O, an unreadable index) -> retry. A transient
-    error anywhere in the cause chain wins over the wrapper's type."""
+    """Walk the cause chain from the outside in: a permanent provider error (400/401/403/404,
+    invalid key) anywhere means never retry; a transient one (429/503, timeout, network) means
+    retry. Otherwise retry unless the error is deterministic (NOT_RETRYABLE): a plain LLMError
+    (empty, blocked or garbled reply), I/O, an unreadable index or the image service is retried."""
     seen: BaseException | None = exc
     while seen is not None:
-        if isinstance(seen, (LLMTransientError, TimeoutError, ConnectionError)):
+        if isinstance(seen, LLMPermanentError):
+            return False
+        if isinstance(seen, TRANSIENT):
             return True
         seen = seen.__cause__
     return not isinstance(exc, NOT_RETRYABLE)
 
 
+def permanent_cause(exc: BaseException) -> LLMPermanentError | None:
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, LLMPermanentError):
+            return seen
+        seen = seen.__cause__
+    return None
+
+
 def attempts_after_failure(node: NodeName, attempt: int, exc: BaseException) -> int:
-    """The attempt count to record. A non-transient error is not retried: the designer goes
+    """The attempt count to record. An error retryable() refuses is not retried: the designer goes
     straight to its degraded try (placeholder background, no LLM call); other nodes give up."""
     if retryable(exc):
         return attempt + 1
@@ -132,7 +165,12 @@ def attempts_after_failure(node: NodeName, attempt: int, exc: BaseException) -> 
 
 
 def _failure_message(node: NodeName, attempt: int, exc: BaseException) -> str:
-    note = "" if retryable(exc) else ", not retried: not a transient error"
+    if retryable(exc):
+        note = ""
+    elif permanent_cause(exc) is not None:
+        note = ", not retried: the provider rejected the request"
+    else:
+        note = ", not retried: a deterministic error"
     return f"{node.value} failed (attempt {attempt + 1}{note}): {type(exc).__name__}: {exc}"
 
 
@@ -337,6 +375,10 @@ class Studio:
                     "No brand grounding: weak copy cannot be rewritten safely; kept as it was.")
             return {"copy_round": r, "warnings": [note], "_status": "skipped", "_message": note}
         context = [FORMAT_GUIDANCE[p] for p in targets]
+        language = request_language(cfg.request)
+        if language:   # the claim checks read English only (preflight.language_notice)
+            context.append(f"The request is in {language}. Write every line in English; "
+                           f"cited facts stay verbatim.")
         if state.unsupported_terms:
             context.append("No cited fact supports these, so never mention, imply or allude to them in "
                            "any line, headline, hook or hashtag: " + ", ".join(state.unsupported_terms))
@@ -345,7 +387,10 @@ class Studio:
             if c is not None and c.fixes:
                 context.append(f"Reviewer fixes for {p.value} (score {c.score:g}/10): " + " | ".join(c.fixes))
         mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
-        saved = grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line
+        unsupported = self._unsupported_features(state)
+        saved = (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
+                 grounder.unsupported_features)
+        grounder.unsupported_features = unsupported  # CopyChecker blocks them in every line
         grounder._copy_mode = mode  # degraded attempt: strict copy (same switch as --copy-mode)
         # Pain points are the audience's problem, not product claims: the critic checks them
         # for implied capabilities (unsupported_audience) instead of the claim-word screen.
@@ -355,7 +400,8 @@ class Studio:
             source = blueprint if r == 0 else _sub_blueprint(blueprint, [p.value for p in targets])
             revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
         finally:
-            grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line = saved
+            (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
+             grounder.unsupported_features) = saved
         snapshot = GroundingSnapshot.from_grounding(grounding)
         if r == 0:
             new_blueprint, merged = revised, snapshot
@@ -413,6 +459,20 @@ class Studio:
         return {"banners": banners, "design_round": r, "warnings": warnings,
                 "_message": f"{len(made)} visual(s) in {color}"}
 
+    def _unsupported_features(self, state: CampaignState) -> dict[str, list[str]]:
+        """Before any copy is written (no LLM): features the request asks for that no brand
+        document mentions, plus the terms an earlier critique found, each with its family words
+        (rag/topics.feature_terms) minus any word a brand document uses."""
+        corpus = self._corpus([])
+        if corpus is None:
+            return {}
+        detected = [k for _, k in missing_requested_features(state.config.request, corpus)]
+        out: dict[str, list[str]] = {}
+        for term in dict.fromkeys(detected + list(state.unsupported_terms)):
+            words = [w for w in feature_terms(term) if w == term or not contains(corpus, w)]
+            out[term] = words
+        return out
+
     def strategist_qa(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         r, blueprint = state.revision_round, state.blueprint
         assert blueprint is not None
@@ -429,7 +489,11 @@ class Studio:
         corpus = self._corpus(warnings)
         # Source 1 (no LLM): features named in the request that no brand document mentions.
         detected = missing_requested_features(state.config.request, corpus) if corpus is not None else []
-        known = list(dict.fromkeys(state.unsupported_terms + [k for _, k in detected]))
+        # v3: the feature's family words that the campaign's free text actually uses ("audio" in a
+        # pain point or image prompt for a voice-cloning request), so they are stripped even when
+        # CopyChecker already blocked the copy line that would have shown them to the critic.
+        used = family_words_in_use(blueprint, [k for _, k in detected], corpus) if corpus is not None else []
+        known = list(dict.fromkeys(state.unsupported_terms + [k for _, k in detected] + used))
         view = state.model_copy(update={**updates, "unsupported_terms": known})
         targets = None if r == 0 else list(state.revise_targets)
         found = critique(view, self.critic_llm, brand_rules=rules, checker=self._checkers or None,
@@ -525,6 +589,11 @@ def notices_for(state: CampaignState) -> list[str]:
     brand docs do not support, and a budget or duration the model chose."""
     check = check_request(state.config.request)
     notices = check.warnings + [f"{FEATURE_WARNING}{f}" for f in state.missing_features]
+    if check.language:
+        notices.append(language_notice(check.language))
+    flag_days = state.config.duration_days
+    if flag_days is not None and check.request_days is not None and check.request_days != flag_days:
+        notices.append(days_notice(flag_days, check.request_days))
     bp = state.blueprint
     if bp is not None:
         line = assumption_line(
@@ -623,6 +692,23 @@ def build_graph(studio: Studio):
     return graph.compile()
 
 
+def incomplete_stages(state: CampaignState) -> list[str]:
+    """The required stages that did not finish; [] means the campaign kit is complete.
+    Research is optional and a placeholder banner is a complete banner, so neither is listed."""
+    if state.blueprint is None:
+        return ["plan (director: no blueprint)"]
+    missing = []
+    if state.copy_round < 0:
+        missing.append("copy (copywriter)")
+    if state.budget is None:
+        missing.append("budget (strategist_qa)")
+    if state.schedule_csv is None or not Path(state.schedule_csv).is_file():
+        missing.append("schedule (strategist_qa)")
+    if not state.done or state.copy_deck is None or state.kit_zip is None:
+        missing.append("assemble")
+    return missing
+
+
 def save_state(state: CampaignState, path: Path) -> None:
     _write_atomic(path, state.model_dump_json(indent=2))
 
@@ -631,6 +717,8 @@ def run_studio(config: RunConfig, deps: StudioDeps,
                on_update: Callable[[CampaignState], None] | None = None) -> CampaignState:
     """Run the whole loop. state.json is rewritten after every step (the API reads it)."""
     request_check = check_request(config.request)  # raises before any LLM call
+    if deps.grounder is not None:                   # so does a missing brand index
+        check_rag_index(deps.grounder.index_path, getattr(deps.grounder, "_docs_dir", None))
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     app = build_graph(Studio(deps, output_dir))

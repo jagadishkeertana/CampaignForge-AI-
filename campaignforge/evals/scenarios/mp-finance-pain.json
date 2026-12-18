@@ -1,0 +1,20 @@
+{
+  "id": "mp-finance-pain",
+  "category": "multi_platform",
+  "request": "Target finance leaders frustrated by slow month-end approvals and too many email threads, on LinkedIn and YouTube",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "p2",
+  "note": "Pain-point led brief; 'email threads' must not trigger the Threads platform."
+}

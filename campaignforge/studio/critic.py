@@ -21,6 +21,10 @@ critique(state, llm) -> {platform: AssetCritique}
                   not compared with the split (the allocator re-splits by cost per lead). The
                   schedule is shared, so a failure is reported on every platform.
    cta_present    CTA is non-empty and at most 30 characters
+   banned_topic   no field (headline, hook, post text including cited lines, CTA, description,
+                  hashtags, visual prompt) mentions a topic a brand rule forbids ("Never mention
+                  pricing": "$49", "per user per month", "free trial", priced plan names); the
+                  detail names the term. Lexicon in rag/topics.py.
 
    brand_rule: rule keys CHECKED (platform-specific rule wins over an "all" rule)
      no_emoji      no emoji in headline, post text, CTA or description
@@ -39,7 +43,9 @@ critique(state, llm) -> {platform: AssetCritique}
    invalid, or the call fails, each affected critique is marked failed (error set, score 0,
    not passed); the run does not crash.
 
-score = LLM total, capped at 5.0 with any hard failure.
+score = LLM total, capped at 5.0 with any hard failure, and at 9.0 when any fix is listed for
+the asset (a perfect score with a fix is a contradiction; studio/rubric.py). pass_score is
+unchanged (8).
 passed = no error and no hard failure and score >= config.pass_score.
 fixes (at most 3): deterministic fixes first (hard failures; words the cited-copy checker
 blocked, always kept when present; template fallbacks), then the LLM's fixes.
@@ -64,10 +70,12 @@ from campaignforge.memory.rules import BrandRule
 from campaignforge.orchestrator import strip_citations
 from campaignforge.rag.cited_copy import CitedLine
 from campaignforge.rag.pipeline import SAFE_CTA, SAFE_DESCRIPTION, SAFE_HEADLINE, SAFE_HOOK
+from campaignforge.rag.topics import find_banned_topic
 from campaignforge.rag.screen import has_emoji, normalise_copy
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platform
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
+from campaignforge.studio.rubric import FIX_CAP_RULE, cap_for_fixes, shared_anchors
 from campaignforge.studio.state import (HARD_FAILURE_SCORE_CAP, AssetCritique, CampaignState,
                                         GroundingSnapshot, HardCheck, RubricKey)
 
@@ -84,24 +92,31 @@ ACCENT_TOLERANCE = 6
 CITATION = re.compile(r"\[[^\[\]]+, Page \d+\]")
 _HOOK_LINE = re.compile(r"^Hook \([^)]*\):\s*(.*)$")
 _HASHTAG = re.compile(r"(?<![\w#])#\w+")
+_MENTION = re.compile(r"(?<![\w@])@\w+")
 _QUOTED = re.compile(r"'([^']{2,40})'")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _AFTER_RETRY = re.compile(r"\s*\(still failing after one rewrite\)\s*$")
 
 CRITIC_SYSTEM = """You are the Strategist & QA reviewer for B2B social ads. Score each platform's
-asset on five criteria, each 0, 1 or 2. Judge each criterion on its own, by these anchors:
-- brand_tone: 2 = follows every brand rule and tone given, no hype or filler; 1 = one lapse
-  (hype word, off-tone line); 0 = breaks a brand rule.
-- platform_fit: 2 = follows its format: LinkedIn opens with a clear point of view; Instagram
-  slides are short single ideas; YouTube hook works in 5 seconds and the script fits 30 seconds;
-  1 = format followed loosely; 0 = wrong format.
-- visual_text_alignment: 2 = the background image prompt clearly depicts the headline's subject;
-  1 = loosely related; 0 = unrelated.
-- cta_strength: 2 = a specific action ("Book a demo", "Start the free trial"); 1 = vague
-  ("Learn more", "Discover more"); 0 = missing.
-- audience_relevance: 2 = names the audience or one of its stated pain points concretely;
-  1 = generic business language that could sell any product; 0 = wrong audience. A pain point
-  that implies a capability missing from verified_facts does not count.
+asset on five criteria, each 0, 1 or 2. Judge each criterion on its own, by these anchors
+(brand_tone, cta_strength, the strictness line and the generic cap are shared with the
+independent quality audit, studio/rubric.py):
+""" + shared_anchors("audience_relevance") + """
+platform_fit
+  2 = follows its format: LinkedIn opens with a clear point of view; Instagram slides are short
+      single ideas; YouTube hook works in 5 seconds and the script fits 30 seconds.
+  1 = format followed loosely.
+  0 = wrong format.
+visual_text_alignment
+  2 = the background image prompt clearly depicts the headline's subject.
+  1 = loosely related.
+  0 = unrelated.
+audience_relevance
+  2 = names the audience or one of its stated pain points concretely.
+  1 = generic business language that could sell any product.
+  0 = wrong audience. A pain point that implies a capability missing from verified_facts does
+      not count.
+""" + FIX_CAP_RULE + """
 Factual accuracy: verified_facts are the ONLY product capabilities. Every line in an asset's
 cited_lines was checked against them: never call a cited line unverified, unauthorized or
 unsupported, and never ask to remove or change it. The request may ask for features that
@@ -302,7 +317,10 @@ def check_char_limits(report: HardCheckReport, state: CampaignState, brief: Crea
     if platform in (Platform.LINKEDIN, Platform.INSTAGRAM):
         measures.append(("platform", "post_text", "published post", post))
     if platform == Platform.INSTAGRAM:
-        measures.append(("platform", "hashtags", "hashtags", _HASHTAG.findall(brief.primary_text)))
+        tags = _HASHTAG.findall(brief.primary_text)
+        measures += [("platform", "hashtags", "hashtags", tags),
+                     ("platform", "hashtags_platform_max", "hashtags (platform maximum)", tags),
+                     ("platform", "mentions", "@ mentions", _MENTION.findall(post))]
     if platform == Platform.YOUTUBE:
         measures += [("platform", "title", "video title", brief.headline),
                      ("platform", "description", "video description", post)]
@@ -318,6 +336,12 @@ def check_char_limits(report: HardCheckReport, state: CampaignState, brief: Crea
                         f"{label} is {size} {found.unit}, limit {found.value} ({found.source})",
                         f"Shorten the {platform.value} {label} to at most {found.value} {found.unit} "
                         f"(now {size}).")
+    if platform == Platform.YOUTUBE:   # the YouTube Data API refuses < and > in both fields
+        for label, value in (("video title", brief.headline), ("video description", post)):
+            bad = sorted({c for c in value or "" if c in platform_limits.YOUTUBE_FORBIDDEN_CHARS})
+            if bad:
+                report.fail(HardCheck.CHAR_LIMIT, f"{label} contains {' '.join(bad)} (not allowed by YouTube)",
+                            f"Remove {' and '.join(repr(c) for c in bad)} from the YouTube {label}.")
     script = state.deliverables.get(platform)
     if script is not None and script.format == "video_script_30s" and script.script_words > SCRIPT_MAX_WORDS:
         report.fail(HardCheck.CHAR_LIMIT,
@@ -594,8 +618,35 @@ def run_hard_checks(state: CampaignState, platform: Platform, brand_rules: Seque
     check_cta(report, brief)
     check_product_line(report, state, brief)
     check_unsupported_terms(report, state, brief)
+    check_banned_topics(report, state, brief, brand_rules)
     note_grounding(report, state, brief)
     return report
+
+
+# ---------- banned_topic -----------------------------------------------------------------
+def banned_topics_for(state: CampaignState, rules: Sequence[BrandRule], platform: Platform) -> dict[str, list[str]]:
+    """Topic -> extra terms: the grounding's (with priced plan names) plus every banned_topic
+    rule that applies to this platform."""
+    topics = {k: list(v) for k, v in (state.grounding.banned_topics if state.grounding else {}).items()}
+    for rule in _applies(rules, "banned_topic", platform):
+        topics.setdefault(str(rule.value), [])
+    return topics
+
+
+def check_banned_topics(report: HardCheckReport, state: CampaignState, brief: CreativeBrief,
+                        rules: Sequence[BrandRule]) -> None:
+    topics = banned_topics_for(state, rules, report.platform)
+    if not topics:
+        return
+    fields = {**asset_fields(state, brief),
+              FIELD_LABELS[brief.platform]["post text"] + " (with cited lines)": strip_citations(brief.primary_text)}
+    for label, text in fields.items():
+        hit = find_banned_topic(text, topics)
+        if hit:
+            topic, term = hit
+            report.fail(HardCheck.BANNED_TOPIC, f"banned topic {topic!r}: {term!r} in {label}",
+                        f"Remove {term!r} from the {report.platform.value} {label}: a brand rule says "
+                        f"never mention {topic}.")
 
 
 # ---------- no_product_line --------------------------------------------------------------
@@ -869,6 +920,7 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
         llm_fixes = [f for f in (rubric.fixes if rubric is not None else [])
                      if usable_fix(f, terms + round_phrases, _cited_texts(state, platform))]
         fixes = _merge_fixes(report.fixes, blocked_words_fix(report), fallback_fixes(report, state), llm_fixes)
+        score = cap_for_fixes(score, fixes)   # 10 with a listed fix is a contradiction: at most 9
         out[platform] = AssetCritique(
             platform=platform,
             score=0.0 if problem else score,

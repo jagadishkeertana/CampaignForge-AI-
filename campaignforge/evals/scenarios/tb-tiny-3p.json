@@ -1,0 +1,21 @@
+{
+  "id": "tb-tiny-3p",
+  "category": "tight_budget",
+  "request": "Tiny test campaign across LinkedIn, Instagram and YouTube for operations teams",
+  "budget_usd": 300,
+  "days": 7,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "p6",
+  "note": "300 USD over 7 days and 3 platforms: small daily amounts, cents must still add up."
+}

@@ -336,7 +336,13 @@ def test_t5_end_to_end_unsupported_feature_is_removed_not_amplified(tmp_path):
     for c in state.critique_history:                       # t5's harmful fixes never reach the writer
         assert not any(f in c.fixes for f in T5_FIXES)
     deck = (out / "copy_deck.md").read_text("utf-8")
-    assert "### Not supported by the brand documents" in deck and "Audio workflows -> audio" in deck
+    # v3: CopyChecker now rejects the "Audio workflows" headline at write time (the request's
+    # unsupported feature and its family words); "audio" in the image prompt and the pain point
+    # is found in code (graph.family_words_in_use) and stripped in the revision round.
+    unsupported = deck.split("### Not supported by the brand documents", 1)[1].split("###", 1)[0]
+    assert "ai voice cloning" in unsupported and "audio" in unsupported
+    # The blocked headline never reached the critic (rejection itself: test_hallucination_regressions).
+    assert not any("Audio workflows" in i for c in state.critique_history for i in c.unsupported_implications)
     assert "Scaling high-quality audio production" not in deck.split("## Copy")[0]   # campaign summary
     assert "49 US dollars" in deck                          # cited pricing kept
 

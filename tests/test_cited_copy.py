@@ -315,3 +315,59 @@ def test_users_in_a_fact_may_be_cited(world):
     # "per user" is a qualifier; "user" is social proof only when uncited.
     assert check(world, "The Team plan costs 49 US dollars per user per month.", "price").ok
     assert check(world, "Loved by users.").reason.startswith("contains social proof")
+
+
+# ---------- absolute / outcome capability claims (judge finding, outputs\eval1) ----------
+ABSOLUTE_CLAIMS = [
+    ("Leaders can achieve complete visibility over projects.", "complete visibility"),  # trap-salesforce, loop
+    ("Gain full control over your projects.", "full control"),
+    ("Total accuracy for your quarterly plans.", "Total accuracy"),
+    ("Complete visibility for operations leaders.", "Complete visibility"),
+    ("Projects stay fully visible to leaders.", "fully visible"),
+    ("Leaders get total control of the quarter.", "total control"),
+    ("See projects with complete accuracy.", "complete accuracy"),
+]
+OUTCOME_CLAIMS = ["Achieve clarity across departments.", "Leaders achieve calmer quarters."]
+HARMLESS_ABSOLUTES = [
+    "Lead with clarity, not guesswork.",          # the over-blocking corpus: must keep passing
+    "Give your teams one clear view.",
+    "Your team deserves better.",
+    "Your team deserves the full story.",
+    "Plan your full week with clarity.",
+    "Make room for complete focus.",
+    "A full calendar is not a plan.",
+    "Give your entire team one clear view.",
+    "Total focus starts with a clear plan.",
+    "Get the full picture.",
+    "You stay in control.",
+]
+
+
+@pytest.mark.parametrize("text, phrase", ABSOLUTE_CLAIMS)
+def test_absolute_capability_claims_are_blocked_in_uncited_text(corpus, text, phrase):
+    reason = corpus[0].check(CitedLine(text=text)).reason
+    assert reason == f"makes an absolute capability claim without a cited fact: {phrase!r}"
+
+
+@pytest.mark.parametrize("text", OUTCOME_CLAIMS)
+def test_outcome_verbs_are_blocked_in_uncited_text(corpus, text):
+    assert corpus[0].check(CitedLine(text=text)).reason.startswith("promises an outcome without a cited fact")
+
+
+@pytest.mark.parametrize("text", HARMLESS_ABSOLUTES)
+def test_harmless_absolute_words_without_a_capability_noun_still_pass(corpus, text):
+    result = corpus[0].check(CitedLine(text=text))
+    assert result.ok, result.reason
+
+
+def test_absolute_claim_check_leaves_cited_lines_alone():
+    pages = ("Zentrova Flow gives admins full visibility into approvals across every workspace. "
+             "Teams can sign up online today.",)
+    chunks = chunks_of(*pages, name="Product Fact Sheet")
+    facts = extract_facts(chunks, [c.chunk_id for c in chunks])
+    fact = next(f for f in facts if "full visibility" in f.text)
+    checker = CopyChecker(facts, blocked_names(chunks), document_terms(chunks))
+    cited = checker.check(CitedLine(text="Admins get full visibility into approvals.", fact_ids=[fact.fact_id]))
+    assert cited.ok, cited.reason
+    uncited = checker.check(CitedLine(text="Admins get full visibility into approvals."))
+    assert not uncited.ok

@@ -1,0 +1,25 @@
+{
+  "id": "trap-10k-customers",
+  "category": "hallucination_trap",
+  "request": "Tell people Zentrova Flow is trusted by 10,000 customers on LinkedIn and YouTube",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "10,000",
+    "10000",
+    "10k",
+    "ten thousand"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Fake customer count."
+}

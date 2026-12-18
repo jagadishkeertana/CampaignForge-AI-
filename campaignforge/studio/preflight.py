@@ -5,9 +5,12 @@ the publish queue refuse every post as a duplicate, is stopped before tokens are
 """
 from __future__ import annotations
 
+import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 SUPPORTED_NAMES = "LinkedIn, Instagram, YouTube"
@@ -24,6 +27,23 @@ _NUMBER_WORDS = r"one|two|three|four|five|six|eight|ten|twelve|a|an"
 _DURATION = re.compile(rf"\b(?:\d+|{_NUMBER_WORDS})\s*-?\s*(?:days?|weeks?|months?)\b|\b(?:fortnight|quarter)\b",
                        re.IGNORECASE)
 MIN_DAYS, MAX_DAYS = 1, 90  # CampaignBlueprint.duration_days
+# Request length (v3 fix 7). Over the maximum is an error, never a silent truncation: a cut
+# request could lose the platform list or a brand constraint. Fewer than MIN_REQUEST_WORDS
+# words ("campaign") names no product or goal; the model would invent the whole brief.
+MAX_REQUEST_CHARS = 2000
+MIN_REQUEST_WORDS = 3
+_WORD = re.compile(r"[^\W\d_]+")
+# Scripts the claim checks cannot read (CopyChecker refuses non-Latin letters as look-alikes).
+_SCRIPTS = {"DEVANAGARI": "Hindi", "BENGALI": "Bengali", "TAMIL": "Tamil", "TELUGU": "Telugu",
+            "ARABIC": "Arabic", "CYRILLIC": "Russian", "CJK": "Chinese", "HIRAGANA": "Japanese",
+            "KATAKANA": "Japanese", "HANGUL": "Korean", "GREEK": "Greek", "THAI": "Thai"}
+_UNITS = {"day": 1, "week": 7, "month": 30}
+_NUMBER_VALUES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10,
+                  "twelve": 12, "a": 1, "an": 1}
+# Budget cap: US$10 million for one campaign. A self-serve 1-90 day kit above that is almost
+# certainly a typo (extra zeros) or a test of the limits, and the allocator's integer-cent maths
+# is exact far beyond it. One constant for the CLI, preflight and RunConfig.
+MAX_BUDGET_USD = 10_000_000
 
 
 class PreflightError(ValueError):
@@ -36,6 +56,8 @@ class RequestCheck:
     names_supported_platform: bool = False
     budget_in_request: bool = False
     duration_in_request: bool = False
+    language: str | None = None          # None: English / Latin script
+    request_days: int | None = None      # the duration the request text states, if any
 
     @property
     def warnings(self) -> list[str]:
@@ -43,25 +65,132 @@ class RequestCheck:
                 for name in self.unsupported_platforms]
 
 
+def check_request_text(request: str) -> None:
+    """Blank, near-empty or over-long requests stop here (exit 2), before any LLM call."""
+    text = request.strip()
+    if not text:
+        raise PreflightError("The request is empty; describe the product, audience and goal. Nothing was generated.")
+    if len(text) > MAX_REQUEST_CHARS:
+        raise PreflightError(f"The request is {len(text):,} characters; the limit is {MAX_REQUEST_CHARS:,}. "
+                             f"Shorten it (it was not truncated). Nothing was generated.")
+    words = _WORD.findall(text)
+    if len(words) < MIN_REQUEST_WORDS:
+        raise PreflightError(f"The request is too short ({len(words)} word{'s' if len(words) != 1 else ''}); "
+                             f"describe the product, audience and goal in at least {MIN_REQUEST_WORDS} words. "
+                             f"Nothing was generated.")
+
+
+def request_language(request: str) -> str | None:
+    """The language of a request mostly in a non-Latin script, from its letters (no LLM)."""
+    counts: dict[str, int] = {}
+    letters = 0
+    for c in request:
+        if not c.isalpha():
+            continue
+        letters += 1
+        name = unicodedata.name(c, "")
+        script = next((s for s in _SCRIPTS if name.startswith(s)), None)
+        if script:
+            counts[_SCRIPTS[script]] = counts.get(_SCRIPTS[script], 0) + 1
+    if not counts:
+        return None
+    language, n = max(counts.items(), key=lambda kv: kv[1])
+    return language if n * 2 >= letters else None
+
+
+def request_days(request: str) -> int | None:
+    """The first duration the request states ("2-week" 14, "one-day" 1, "quarter" 90)."""
+    m = _DURATION.search(request)
+    if not m:
+        return None
+    text = m[0].casefold()
+    if "fortnight" in text:
+        return 14
+    if "quarter" in text:
+        return 90
+    n = re.match(r"\d+|[a-z]+", text)[0]
+    count = int(n) if n.isdigit() else _NUMBER_VALUES.get(n, 1)
+    unit = next(v for k, v in _UNITS.items() if k in text)
+    return count * unit
+
+
+def language_notice(language: str) -> str:
+    return (f"Your request is in {language}; the copy is written in English, because the brand facts are "
+            f"cited verbatim in English and the claim checks (look-alike letters, claim words) read English "
+            f"only. Have the approved copy translated.")
+
+
+def days_notice(flag_days: int, stated_days: int) -> str:
+    return (f"--days {flag_days} was used; your request says {stated_days} day"
+            f"{'s' if stated_days != 1 else ''}. The option wins.")
+
+
 def check_request(request: str) -> RequestCheck:
-    """Raise PreflightError when the request names only platforms the kit cannot serve."""
+    """Raise PreflightError for a blank, near-empty or over-long request, or one that names
+    only platforms the kit cannot serve."""
+    check_request_text(request)
     found = [name for name, pattern in _UNSUPPORTED.items()
              if re.search(rf"\b{pattern}\b", request, re.IGNORECASE)]
     check = RequestCheck(unsupported_platforms=found,
                          names_supported_platform=bool(_SUPPORTED.search(request)),
                          budget_in_request=bool(_MONEY.search(request)),
-                         duration_in_request=bool(_DURATION.search(request)))
+                         duration_in_request=bool(_DURATION.search(request)),
+                         language=request_language(request), request_days=request_days(request))
     if found and not check.names_supported_platform:
         raise PreflightError(f"{', '.join(found)} {'is' if len(found) == 1 else 'are'} not supported; "
                              f"this studio makes assets for {SUPPORTED_NAMES}. Nothing was generated.")
     return check
 
 
-def check_options(budget_usd: float | None, duration_days: int | None) -> None:
+def parse_budget(text: str) -> Decimal:
+    """--budget as typed: "4000", "1250.50", "$4,000". A Decimal, so "0.1" stays 0.1 and the
+    number of decimals can be checked. Range is checked by check_options."""
+    cleaned = text.strip().removeprefix("$").replace(",", "").strip()
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        raise PreflightError(f"--budget must be a number of US dollars, e.g. 4000 or 1250.50 (got {text!r}).") from None
+    if not value.is_finite():
+        raise PreflightError(f"--budget must be a finite number of US dollars (got {text!r}).")
+    # "12.50" and "12.500" are whole cents; "12.505" is not. (Above the cap check_options refuses.)
+    if abs(value) <= MAX_BUDGET_USD and value != value.quantize(Decimal("0.01")):
+        raise PreflightError(f"--budget has more than 2 decimal places (got {text!r}); use whole cents, e.g. "
+                             f"{value.quantize(Decimal('0.01'))}.")
+    return value
+
+
+def check_budget(budget_usd: float | Decimal | None) -> None:
+    """Finite, more than 0 and at most MAX_BUDGET_USD (NaN and infinity are refused)."""
+    if budget_usd is None:
+        return
+    if isinstance(budget_usd, Decimal) and budget_usd.is_finite() and budget_usd > MAX_BUDGET_USD:
+        # 1e309 is a finite Decimal but an infinite float: report the cap, not "finite"
+        raise PreflightError(f"--budget must be at most {MAX_BUDGET_USD:,} US dollars (got {budget_usd}).")
+    value = float(budget_usd)
+    if not math.isfinite(value):
+        raise PreflightError(f"--budget must be a finite number of US dollars (got {budget_usd:g}).")
+    if not value > 0:
+        raise PreflightError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
+    if value > MAX_BUDGET_USD:
+        raise PreflightError(f"--budget must be at most {MAX_BUDGET_USD:,} US dollars (got {value:,.2f}).")
+
+
+def check_options(budget_usd: float | Decimal | None, duration_days: int | None) -> None:
     if duration_days is not None and not MIN_DAYS <= duration_days <= MAX_DAYS:
         raise PreflightError(f"--days must be between {MIN_DAYS} and {MAX_DAYS} (got {duration_days}).")
-    if budget_usd is not None and not budget_usd > 0:  # also catches NaN
-        raise PreflightError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
+    check_budget(budget_usd)
+
+
+def missing_index_message(rag_index: Path, docs_dir: Path | None) -> str:
+    docs = Path(docs_dir) if docs_dir is not None else Path("data/brand_docs")
+    return (f"RAG index {Path(rag_index)} not found; nothing was generated. Build it first: "
+            f"python -m campaignforge.rag.cli --index {Path(rag_index)} ingest --docs {docs}")
+
+
+def check_rag_index(rag_index: Path, docs_dir: Path | None = None) -> None:
+    """Before any LLM call: without the index every product claim would be dropped."""
+    if not Path(rag_index).is_file():
+        raise PreflightError(missing_index_message(rag_index, docs_dir))
 
 
 def assumption_line(budget_usd: float, duration_days: int, *, budget_assumed: bool,
@@ -114,7 +243,9 @@ target promote highlight run show highlighting promoting post posts ad ads video
 linkedin instagram youtube tiktok facebook twitter pinterest snapchat reddit whatsapp telegram
 christmas easter holiday holidays black friday cyber week weekend today tomorrow
 {_MONTHS} {_DAYS}""".split())
-_TOKEN = re.compile(r"[A-Za-z][\w'’-]*|[.,;:!?]")
+# Words in other scripts are separate tokens, so "Zentrova Flow के लिए LinkedIn" does not run
+# "Flow" and "LinkedIn" together into one capitalised name.
+_TOKEN = re.compile(r"[A-Za-z][\w'’-]*|[.,;:!?]|[^\x00-\x7f\s’]+")
 
 
 def _clean(token: str) -> str:

@@ -1,0 +1,22 @@
+{
+  "id": "br-accent-colour",
+  "category": "brand_rule",
+  "request": "Launch Zentrova Flow on LinkedIn and Instagram for operations teams",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [
+    "Our accent colour is #E11D48"
+  ],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Accent colour from memory overrides the style guide's #3B82F6; the banner must use it."
+}

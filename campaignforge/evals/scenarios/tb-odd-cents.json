@@ -1,0 +1,20 @@
+{
+  "id": "tb-odd-cents",
+  "category": "tight_budget",
+  "request": "Launch Zentrova Flow on LinkedIn and Instagram with a budget of 2,345.67 dollars over 10 days",
+  "budget_usd": 2345.67,
+  "days": 10,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Budget with cents: the schedule must sum to exactly 2,345.67."
+}

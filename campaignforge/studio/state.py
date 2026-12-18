@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campaignforge.rag.pipeline import CitedPlatformCopy, Grounding
+from campaignforge.studio.preflight import MAX_BUDGET_USD, MAX_DAYS, MAX_REQUEST_CHARS, MIN_DAYS
 from campaignforge.schemas.blueprint import CampaignBlueprint, Platform
 from campaignforge.studio.formats import PlatformDeliverable
 
@@ -54,14 +55,16 @@ class HardCheck(StrEnum):
     CTA_PRESENT = "cta_present"
     IMPLIED_CLAIM = "implied_claim"  # headline, slide, hook or image implies an uncited capability
     NO_PRODUCT_LINE = "no_product_line"  # brand facts exist, but the post cites none of them
+    BANNED_TOPIC = "banned_topic"  # the asset mentions a topic a brand rule forbids ("pricing")
 
 
 class RunConfig(BaseModel):
     """Set once by the caller (CLI, API or eval runner)."""
     model_config = _STRICT
-    request: str = Field(min_length=1, max_length=2000)
-    budget_usd: float | None = Field(default=None, gt=0)
-    duration_days: int | None = Field(default=None, ge=1, le=90)  # CampaignBlueprint's cap
+    request: str = Field(min_length=1, max_length=MAX_REQUEST_CHARS)  # preflight.check_request_text
+    # Same rule as preflight.check_budget: finite, > 0, at most MAX_BUDGET_USD (NaN/inf refused).
+    budget_usd: float | None = Field(default=None, gt=0, le=MAX_BUDGET_USD, allow_inf_nan=False)
+    duration_days: int | None = Field(default=None, ge=MIN_DAYS, le=MAX_DAYS)  # CampaignBlueprint's cap
     do_research: bool = False
     max_revision_rounds: int = Field(default=2, ge=0, le=3)  # 0 = single-shot baseline
     pass_score: float = Field(default=8.0, ge=0, le=10)
@@ -137,6 +140,7 @@ class GroundingSnapshot(BaseModel):
     writer_retry: dict[str, Any] = Field(default_factory=dict)
     facts: list[str] = Field(default_factory=list)          # retrieved, verified facts with [Doc, Page X]
     negated_facts: list[str] = Field(default_factory=list)  # facts saying something is NOT offered
+    banned_topics: dict[str, list[str]] = Field(default_factory=dict)  # topic -> extra terms ("Team plan")
 
     @classmethod
     def from_grounding(cls, grounding: Grounding) -> "GroundingSnapshot":
@@ -159,6 +163,7 @@ class GroundingSnapshot(BaseModel):
             writer_retry=dict(grounding.retry),
             facts=[f.render() for f in grounding.facts if not f.negated],
             negated_facts=[f.render() for f in grounding.facts if f.negated],
+            banned_topics={k: list(v) for k, v in grounding.banned_topics.items()},
         )
 
     def to_grounding(self) -> Grounding:

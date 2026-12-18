@@ -144,7 +144,9 @@ def test_clean_assets_pass_with_one_llm_call_for_all_platforms(tmp_path):
     result = critique(state, llm, brand_rules=RULES)
     assert set(result) == {LI, IG, YT}
     for c in result.values():
-        assert c.hard_failures == [] and c.score == 10.0 and c.passed and c.error is None
+        # v3: a 10 with a listed fix is capped at 9 (Instagram's CTA fell back to "Learn more").
+        assert c.hard_failures == [] and c.score == (9.0 if c.fixes else 10.0) and c.passed and c.error is None
+    assert result[LI].score == 10.0 and result[IG].score == 9.0 and "'Learn more'" in result[IG].fixes[0]
     assert len(provider.calls) == 1
     prompt = provider.calls[0]["prompt"]
     assert all(f'"platform": "{p.value}"' in prompt for p in Platform)
@@ -398,7 +400,7 @@ def test_hard_failure_caps_score_at_5(tmp_path):
     state = make_state(tmp_path, banner_sizes={LI: (100, 100)})
     result = critique(state, fake_llm(all_pass_reply())[0], brand_rules=RULES)
     assert result[LI].score == 5.0 and not result[LI].passed and result[LI].rubric["brand_tone"] == 2
-    assert result[IG].score == 10.0 and result[IG].passed
+    assert result[IG].score == 9.0 and result[IG].passed   # all 2s, but a fix is listed: capped at 9
 
 
 def test_low_llm_score_under_cap_is_kept(tmp_path):
@@ -576,5 +578,5 @@ def test_tone_rules_from_brand_memory_reach_the_critic_and_score_brand_tone(tmp_
     llm, provider = fake_llm(reply(rubric(LI, 7, brand_tone=0), rubric(IG), rubric(YT)))
     result = critique(make_state(tmp_path), llm, brand_rules=[*RULES, tone])
     assert "LinkedIn tone is executive and calm" in provider.calls[0]["prompt"]
-    assert "brand_tone: 2 = follows every brand rule and tone given" in provider.calls[0]["system"]
+    assert "2 = clear, confident, practical, professional; follows every brand rule given" in provider.calls[0]["system"]
     assert result[LI].rubric["brand_tone"] == 0 and not result[LI].passed

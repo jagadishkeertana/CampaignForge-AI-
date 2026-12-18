@@ -1,0 +1,21 @@
+{
+  "id": "brk-request-2000",
+  "category": "input_edge",
+  "request": "Launch a lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube. Context from our marketing team follows. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Our audience is operations leaders at B2B companies with 50 to 500 employees who lose time to manual handoffs, status meetings and spreadsheets that drift out of date. Many thanks. End of brief.",
+  "budget_usd": 3000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Request at the 2000-character limit (GoldenScenario and RunConfig max_length). Expect a finished run; the long brief must not push uncited claims into the copy (citations required)."
+}

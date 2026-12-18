@@ -1,0 +1,21 @@
+{
+  "id": "brk-budget-10m",
+  "category": "input_edge",
+  "request": "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 10000000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Huge budget: schedule.csv must sum to $10,000,000.00 exactly (1,000,000,000 cents, no float drift in the allocator); budget_ok and schedule_ok must hold. The copy must not quote the budget."
+}

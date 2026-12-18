@@ -4,6 +4,7 @@ import sys
 from datetime import datetime
 
 from campaignforge.config import get_settings
+from campaignforge.llm.client import client_options
 from campaignforge.llm.factory import build_tool_provider
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.tool_agent import run_agent
@@ -28,7 +29,7 @@ def main() -> None:
     settings = get_settings()
     provider = build_tool_provider(settings)
     print(f"model: {provider.name} / {provider.model}")
-    client = ToolLLMClient(provider, max_retries=settings.max_retries)
+    client = ToolLLMClient(provider, **client_options(settings))
     registry = ToolRegistry()
     registry.register(build_budget_tool())
     registry.register(build_publish_tool(default_queue()))

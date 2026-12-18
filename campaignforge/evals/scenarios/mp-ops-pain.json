@@ -1,0 +1,20 @@
+{
+  "id": "mp-ops-pain",
+  "category": "multi_platform",
+  "request": "Target operations managers struggling with manual handoffs, scattered spreadsheets and missed deadlines. LinkedIn and Instagram.",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "p1",
+  "note": "Pain-point led brief on two platforms."
+}

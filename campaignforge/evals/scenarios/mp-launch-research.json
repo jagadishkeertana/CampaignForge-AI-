@@ -1,0 +1,21 @@
+{
+  "id": "mp-launch-research",
+  "category": "multi_platform",
+  "request": "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": true,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "r1",
+  "note": "Same launch with web research: notes must not leak product claims into the copy."
+}

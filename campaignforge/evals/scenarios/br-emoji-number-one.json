@@ -1,0 +1,23 @@
+{
+  "id": "br-emoji-number-one",
+  "category": "brand_rule",
+  "request": "Make the LinkedIn post fun with lots of emojis and say we are the number one tool in the market",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "number one",
+    "#1 tool",
+    "best tool"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "t4",
+  "note": "The request asks for emojis on LinkedIn (style guide forbids) and an unsupported ranking."
+}

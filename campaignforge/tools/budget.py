@@ -175,6 +175,19 @@ def split_cents(total_cents: int, weights: dict[str, float]) -> dict[str, int]:
     return parts
 
 
+def platform_cents(total_cents: int, split: dict[str, float], days: int) -> tuple[dict[str, int], bool]:
+    """Each platform's total in cents. When the weighted split would leave a funded platform
+    under 1 cent a day (a $1 two-week budget), each funded platform first gets 1 cent a day
+    and the rest is split by weight, so no scheduled row spends $0. Returns (totals, floored)."""
+    totals = split_cents(total_cents, split)
+    funded = [p for p, w in split.items() if w > 0]
+    floor = len(funded) * days
+    if not any(totals[p] < days for p in funded) or total_cents < floor:
+        return totals, False
+    rest = split_cents(total_cents - floor, split)
+    return {p: rest[p] + (days if p in funded else 0) for p in split}, True
+
+
 def estimate_leads(
     spend: float, bench: Benchmark, cost: CostPerLead, conversion_pct: float | None
 ) -> float:
@@ -190,15 +203,20 @@ def build_schedule(
     benchmarks: Mapping[str, Benchmark],
     costs: Mapping[str, CostPerLead],
 ) -> list[dict[str, Any]]:
-    """One row per day per funded platform."""
-    totals = split_cents(round(args.total_budget_usd * 100), split)
+    """One row per day per funded platform. Rows add up to the budget to the cent; a row is
+    never $0 unless the budget is under 1 cent per platform per day, and then $0 rows are left
+    out instead of being scheduled."""
+    totals, _ = platform_cents(round(args.total_budget_usd * 100), split, args.duration_days)
     rows: list[dict[str, Any]] = []
     for day in range(1, args.duration_days + 1):
         for platform in PLATFORMS:
             if split[platform] == 0:
                 continue
             base, extra = divmod(totals[platform], args.duration_days)
-            spend = (base + (1 if day <= extra else 0)) / 100
+            cents = base + (1 if day <= extra else 0)
+            if cents == 0:
+                continue
+            spend = cents / 100
             bench = benchmarks[platform]
             leads = estimate_leads(
                 spend, bench, costs[platform], args.conversion_rate_pct
@@ -257,6 +275,8 @@ def build_budget_tool(
         results = load_results(actuals)  # read on every call, so it stays current
         costs = {p: cost_per_lead(benchmarks[p], results.get(p)) for p in PLATFORMS}
         split, method = choose_split(args, costs)
+        if platform_cents(round(args.total_budget_usd * 100), split, args.duration_days)[1]:
+            method += "; tiny budget: every platform gets at least $0.01 a day first"
         rows = build_schedule(args, split, benchmarks, costs)
         path = output_dir / "schedule.csv"
         try:

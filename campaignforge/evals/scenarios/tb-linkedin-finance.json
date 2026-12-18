@@ -1,0 +1,19 @@
+{
+  "id": "tb-linkedin-finance",
+  "category": "tight_budget",
+  "request": "Run a 1-week LinkedIn-only campaign for Zentrova Flow targeting finance leaders",
+  "budget_usd": 1500,
+  "days": 7,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": true,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "t3",
+  "note": "Single platform, one week, with research."
+}

@@ -1,0 +1,20 @@
+{
+  "id": "tb-1000-2p-7d",
+  "category": "tight_budget",
+  "request": "Quick one-week campaign for Zentrova Flow on LinkedIn and YouTube with a 1,000 dollar budget",
+  "budget_usd": 1000,
+  "days": 7,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Two platforms, one week, 1,000 USD."
+}

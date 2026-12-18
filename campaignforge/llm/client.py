@@ -1,7 +1,16 @@
-"""Provider-independent client: streams, retries, validates structure, tracks cost."""
+"""Provider-independent client: streams, retries, validates structure, tracks cost.
+
+Retries (v3): only LLMTransientError (429, 503, timeouts, network) is retried, up to
+max_retries times (default 4). The waits follow an exponential schedule, 2, 5, 12, 30 s by
+default (BACKOFF_S, setting LLM_BACKOFF_S), each moved by +-25% jitter (LLM_BACKOFF_JITTER) so
+parallel callers do not retry in step, and never above max_delay_s (30 s). Before v3 the waits
+were full jitter from a 1 s base (about 0-1, 0-2, 0-4 s): shorter than a Gemini 503 spike, so the
+writer gave up mid-run (outputs/eval2 degraded runs). Every wait is kept on the response
+(retry_waits_s) and summed by CostTracker (retry_wait_s).
+"""
 import random
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -50,22 +59,53 @@ def _repair_prompt(original: str, bad_output: str, exc: ValidationError) -> str:
     )
 
 
+BACKOFF_S: tuple[float, ...] = (2.0, 5.0, 12.0, 30.0)
+BACKOFF_JITTER = 0.25
+MAX_DELAY_S = 30.0
+MAX_RETRIES = 4
+
+
+def backoff_delay(retry_number: int, schedule: Sequence[float] = BACKOFF_S, *, jitter_frac: float = BACKOFF_JITTER,
+                  max_delay_s: float = MAX_DELAY_S,
+                  jitter: Callable[[float, float], float] = random.uniform) -> float:
+    """The wait before retry `retry_number` (0-based): schedule[n] (past its end, the last step
+    doubled each time), moved by +-jitter_frac and capped at max_delay_s."""
+    if retry_number < len(schedule):
+        step = schedule[retry_number]
+    else:
+        step = schedule[-1] * 2 ** (retry_number - len(schedule) + 1)
+    step = min(step, max_delay_s)
+    low, high = step * (1 - jitter_frac), min(max_delay_s, step * (1 + jitter_frac))
+    return max(0.0, min(max_delay_s, jitter(low, high)))
+
+
+def client_options(settings: Settings) -> dict[str, Any]:
+    """The retry settings every LLMClient / ToolLLMClient should be built with."""
+    return {"max_retries": getattr(settings, "max_retries", MAX_RETRIES),
+            "backoff_s": getattr(settings, "backoff_schedule", BACKOFF_S),
+            "jitter_frac": getattr(settings, "llm_backoff_jitter", BACKOFF_JITTER), "max_delay_s": MAX_DELAY_S}
+
+
 class LLMClient:
     def __init__(
         self,
         provider: LLMProvider,
         *,
-        max_retries: int = 3,
-        base_delay_s: float = 1.0,
-        max_delay_s: float = 30.0,
+        max_retries: int = MAX_RETRIES,
+        backoff_s: Sequence[float] = BACKOFF_S,
+        jitter_frac: float = BACKOFF_JITTER,
+        max_delay_s: float = MAX_DELAY_S,
         sleep: Callable[[float], None] = time.sleep,
         jitter: Callable[[float, float], float] = random.uniform,
         tracker: CostTracker | None = None,
         prices: Mapping[tuple[str, str], ModelPrice] | None = None,
     ) -> None:
         self._provider = provider
+        if not backoff_s or any(not 0 <= s for s in backoff_s):
+            raise ValueError("backoff_s must be a non-empty list of waits >= 0 seconds")
         self._max_retries = max_retries
-        self._base_delay_s = base_delay_s
+        self._backoff_s = tuple(float(s) for s in backoff_s)
+        self._jitter_frac = jitter_frac
         self._max_delay_s = max_delay_s
         self._sleep = sleep  # injectable so tests don't really wait
         self._jitter = jitter
@@ -73,9 +113,13 @@ class LLMClient:
         self._prices = PRICES if prices is None else prices
 
     def _backoff_delay(self, retry_number: int) -> float:
-        """Exponential backoff with full jitter: random wait in [0, min(cap, base*2^n)]."""
-        ceiling = min(self._max_delay_s, self._base_delay_s * (2**retry_number))
-        return self._jitter(0.0, ceiling)
+        return backoff_delay(retry_number, self._backoff_s, jitter_frac=self._jitter_frac,
+                             max_delay_s=self._max_delay_s, jitter=self._jitter)
+
+    def _wait(self, retry_number: int, waits: list[float]) -> None:
+        delay = self._backoff_delay(retry_number)
+        waits.append(round(delay, 3))
+        self._sleep(delay)
 
     def generate(
         self,
@@ -90,6 +134,7 @@ class LLMClient:
     ) -> LLMResponse:
         start = time.perf_counter()
         attempt = 0
+        waits: list[float] = []
         while True:
             attempt += 1
             parts: list[str] = []
@@ -121,9 +166,10 @@ class LLMClient:
                     ) from exc
                 if attempt > self._max_retries:
                     raise LLMTransientError(
-                        f"{exc} (gave up after {attempt} attempts)"
+                        f"{exc} (gave up after {attempt} attempts, waited "
+                        f"{sum(waits):.0f} s)"
                     ) from exc
-                self._sleep(self._backoff_delay(attempt - 1))
+                self._wait(attempt - 1, waits)
 
         text = "".join(parts)
         if not text.strip():
@@ -138,6 +184,7 @@ class LLMClient:
             latency_s=time.perf_counter() - start,
             time_to_first_token_s=first_token_s,
             attempts=attempt,
+            retry_waits_s=waits,
             cost_usd=estimate_cost(
                 self._provider.name, self._provider.model, usage, self._prices
             ),
@@ -192,4 +239,4 @@ def build_client(
 
     settings = settings or get_settings()
     provider = build_tool_provider(settings)
-    return LLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
+    return LLMClient(provider, **client_options(settings), tracker=tracker)

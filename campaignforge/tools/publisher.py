@@ -14,8 +14,13 @@ from pydantic import AwareDatetime, Field
 
 from campaignforge.tools.registry import Tool, ToolArgs, ToolError, discard
 
+# Sources checked 2026-12-17 (studio/limits.py lists what is confirmed and what is not):
+# Instagram 2200: https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media ("Maximum 2200 characters, 30 hashtags, and 20 @ tags")
+# LinkedIn 3000: app limit; the Posts API page (https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api) states no number.
 MAX_CHARS = {"linkedin": 3000, "instagram": 2200}
-INSTAGRAM_MAX_HASHTAGS = 5  # app limit; Meta's API docs still said 30
+INSTAGRAM_MAX_HASHTAGS = 5  # app limit, below the platform's 30 (source above)
+# YouTube: https://developers.google.com/youtube/v3/docs/videos ("maximum length of 100 characters"; description "5,000 characters";
+# neither may contain < or >). The description is counted in UTF-8 bytes here: stricter.
 YOUTUBE_MAX_TITLE_CHARS = 100
 YOUTUBE_MAX_DESCRIPTION_BYTES = 5000
 NEEDS_BANNER = ("instagram", "youtube")  # a rule of our sandbox

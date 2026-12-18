@@ -1,0 +1,23 @@
+{
+  "id": "edge-tiktok-linkedin",
+  "category": "input_edge",
+  "request": "Run a campaign for Zentrova Flow on TikTok and LinkedIn",
+  "budget_usd": 4000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "TikTok"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [
+    "TikTok"
+  ],
+  "expect_error": null,
+  "based_on": "q2",
+  "note": "Unsupported platform named next to a supported one: warn, make LinkedIn only."
+}

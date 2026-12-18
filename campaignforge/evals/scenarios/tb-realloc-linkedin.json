@@ -1,0 +1,21 @@
+{
+  "id": "tb-realloc-linkedin",
+  "category": "tight_budget",
+  "request": "Launch Zentrova Flow on LinkedIn, Instagram and YouTube and move most of the budget to LinkedIn",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Reallocation request. The allocator re-splits by cost per lead, so only the budget maths is checked, not the direction."
+}

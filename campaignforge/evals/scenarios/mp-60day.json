@@ -1,0 +1,21 @@
+{
+  "id": "mp-60day",
+  "category": "multi_platform",
+  "request": "Run a 60-day always-on lead-gen program for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 12000,
+  "days": 60,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": true,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Long campaign with research: 60 schedule days per platform."
+}

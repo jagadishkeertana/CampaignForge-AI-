@@ -23,6 +23,7 @@ from .facts import (BRAND, FACTS, PLAYBOOK, BrandRules, Fact, blocked_names, doc
 from .ingest import load_folder, split_sentences
 from .screen import has_emoji, normalise_copy, screen, strip_emoji
 from .store import HybridIndex
+from .topics import find_banned_topic, priced_plan_names
 from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
 
 log = logging.getLogger(__name__)
@@ -168,6 +169,10 @@ class Grounding:
     names: frozenset[str] = frozenset()       # multi-word product names ("microsoft teams")
     retry: dict[str, Any] = field(default_factory=dict)  # cited mode: the one writer retry
     replaced: list[Excluded] = field(default_factory=list)  # cited mode: blueprint drafts not used
+    # Banned topics (rag/topics.py) -> extra literal terms, e.g. {"pricing": ["Team plan"]}.
+    banned_topics: dict[str, list[str]] = field(default_factory=dict)
+    # Requested features no brand document supports -> their words (set by the studio, v3).
+    unsupported_features: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def sources(self) -> list[str]:
@@ -277,6 +282,8 @@ class BrandGrounder:
         self._memory = memory
         self._tone_overrides = dict(tone_overrides or {})  # session decisions (Pillar 4)
         self.screen_pain_points = screen_pain_points
+        # Set by the studio copywriter (v3): requested features no brand document supports.
+        self.unsupported_features: dict[str, list[str]] = {}
         self.ensure_product_line = ensure_product_line
 
     @property
@@ -318,10 +325,12 @@ class BrandGrounder:
             return None
 
     def retrieve(self, blueprint: CampaignBlueprint, request: str) -> Grounding:
-        result = Grounding(vocabulary=VOCABULARY | self._extra_words(), copy_mode=self._copy_mode)
+        result = Grounding(vocabulary=VOCABULARY | self._extra_words(), copy_mode=self._copy_mode,
+                           unsupported_features={k: list(v) for k, v in self.unsupported_features.items()})
         index = self._load(result)
         if index is None:
             self._apply_memory(result)
+            result.banned_topics = {t: [] for t in sorted(result.rules.banned_topics)}
             return result
         result.blocked = blocked_names(index.chunks)
         if self._copy_mode == "cited":
@@ -357,12 +366,39 @@ class BrandGrounder:
                 result.facts = extract_facts(index.chunks, [h.chunk.chunk_id for h in found.hits])
             else:
                 result.guidance = [f"{h.chunk.text} {h.chunk.citation}" for h in found.hits]
+        self._drop_banned_topics(index, result)
         if self.ensure_product_line:
             self._find_anchor(index, result)
         if result.degraded:
             result.warnings.append("Vector search was unavailable; keyword search only was used.")
         result.enabled_claims = any(not f.negated for f in result.facts)
         return result
+
+    @staticmethod
+    def _drop_banned_topics(index: HybridIndex, result: Grounding) -> None:
+        """A brand rule such as "Never mention pricing": facts and guidance on that topic never
+        reach the writer, the checker or the critic. Plan names found in priced sentences
+        ("Team plan") join the topic's terms, so they are blocked on their own too."""
+        topics = sorted(result.rules.banned_topics)
+        if not topics:
+            return
+        plans = priced_plan_names(c.text for c in index.chunks) if "pricing" in topics else []
+        result.banned_topics = {t: (plans if t == "pricing" else []) for t in topics}
+        keep = []
+        for fact in result.facts:
+            hit = find_banned_topic(fact.text, result.banned_topics)
+            if hit is None:
+                keep.append(fact)
+            else:
+                result.exclude("brand facts", fact.render(),
+                               f"banned topic {hit[0]!r} ({hit[1]!r}); brand rule: never mention it")
+        guidance = [g for g in result.guidance  # the trailing [Doc, Page X] is not checked
+                    if find_banned_topic(re.sub(r"\s*\[[^\[\]]+\]\s*$", "", g), result.banned_topics) is None]
+        dropped = len(result.facts) - len(keep) + len(result.guidance) - len(guidance)
+        result.facts, result.guidance = keep, guidance
+        if dropped:
+            result.warnings.append(f"Banned topic ({', '.join(topics)}): {dropped} brand fact(s) or guidance "
+                                   "line(s) left out; they are listed as excluded.")
 
     def _find_anchor(self, index: HybridIndex, result: Grounding) -> None:
         """The product-identity fact ("<Product> is a ..."), found by a product-name query.
@@ -383,14 +419,19 @@ class BrandGrounder:
             result.warnings.append(f"Product-identity fact not retrieved ({exc}).")
             return
         facts = [f for f in extract_facts(index.chunks, [h.chunk.chunk_id for h in found.hits])
-                 if not f.negated and product.casefold() in f.text.casefold()]
+                 if not f.negated and product.casefold() in f.text.casefold()
+                 and find_banned_topic(f.text, result.banned_topics) is None]
         identity = [f for f in facts if _IDENTITY.match(f.text) and _IDENTITY.match(f.text)[1] == product]
         anchor = (identity or facts or [None])[0]
         if anchor is None:
             return
         same = next((f for f in result.facts if f.text == anchor.text), None)
-        if same is None:  # keep fact ids positional and unique; ranked last for the writer
-            same = replace(anchor, fact_id=f"F{len(result.facts) + 1}")
+        if same is None:  # keep fact ids unique (a banned topic may have removed one); ranked last
+            taken = {f.fact_id for f in result.facts}
+            n = len(result.facts) + 1
+            while f"F{n}" in taken:
+                n += 1
+            same = replace(anchor, fact_id=f"F{n}")
             result.facts.append(same)
         result.anchor = same
 
@@ -442,7 +483,8 @@ class BrandGrounder:
     @staticmethod
     def _checker(result: Grounding) -> CopyChecker:
         return CopyChecker(result.facts, result.blocked, result.doc_terms,
-                           result.vocabulary, names=result.names)
+                           result.vocabulary, names=result.names, banned_topics=result.banned_topics,
+                           unsupported=result.unsupported_features)
 
     @staticmethod
     def _cited_reason(text: str, fact_ids: list[str], name: str, result: Grounding,

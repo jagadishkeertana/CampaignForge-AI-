@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from campaignforge.llm.base import LLMError
+from campaignforge.llm.client import client_options
 from campaignforge.llm.tool_types import ToolCall
 from campaignforge.memory.long_term import BrandMemory
 from campaignforge.memory.parse import parse_statement
@@ -370,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = get_settings()
         provider = build_tool_provider(settings, args.provider)
         tracker = CostTracker()
-        client = ToolLLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
+        client = ToolLLMClient(provider, **client_options(settings), tracker=tracker)
         memory = None if args.no_memory else BrandMemory(args.memory)
         conversation = ConversationMemory(args.session, args.sessions_dir, client=client)
         grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider),

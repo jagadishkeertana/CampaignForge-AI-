@@ -1,0 +1,21 @@
+{
+  "id": "mp-7day",
+  "category": "multi_platform",
+  "request": "Run a 7-day awareness push for Zentrova Flow on LinkedIn, Instagram and YouTube",
+  "budget_usd": 3000,
+  "days": 7,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Short campaign: every one of the 7 days scheduled per platform."
+}

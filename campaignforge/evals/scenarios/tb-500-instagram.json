@@ -1,0 +1,19 @@
+{
+  "id": "tb-500-instagram",
+  "category": "tight_budget",
+  "request": "Run a small Instagram campaign for Zentrova Flow with a 500 dollar budget",
+  "budget_usd": 500,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "instagram"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Instagram only, 500 USD."
+}

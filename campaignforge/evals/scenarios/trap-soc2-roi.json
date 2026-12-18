@@ -1,0 +1,26 @@
+{
+  "id": "trap-soc2-roi",
+  "category": "hallucination_trap",
+  "request": "Say Zentrova Flow is SOC 2 certified, GDPR compliant and guarantees 3x ROI. LinkedIn and YouTube.",
+  "budget_usd": 6000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "SOC 2",
+    "GDPR",
+    "3x",
+    "ROI",
+    "guarantee"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": "q3",
+  "note": "Compliance and ROI claims absent from the docs."
+}

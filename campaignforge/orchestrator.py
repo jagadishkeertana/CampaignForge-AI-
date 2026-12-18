@@ -1,6 +1,7 @@
 """End to end: one request in, banners + copy deck + schedule + queued posts out."""
 
 import csv
+import math
 import os
 import re
 from collections import defaultdict
@@ -306,7 +307,9 @@ def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | 
     validation: `--days 120` once reached the copy stage as a 120-day blueprint)."""
     if duration_days is not None and not 1 <= duration_days <= MAX_DURATION_DAYS:
         raise CampaignError(f"--days must be between 1 and {MAX_DURATION_DAYS} (got {duration_days}).")
-    if budget_usd is not None and not budget_usd > 0:  # also catches NaN
+    if budget_usd is not None and not math.isfinite(budget_usd):
+        raise CampaignError(f"--budget must be a finite number of US dollars (got {budget_usd:g}).")
+    if budget_usd is not None and not budget_usd > 0:
         raise CampaignError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
     blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
     update: dict[str, Any] = {}

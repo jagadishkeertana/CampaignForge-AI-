@@ -21,6 +21,7 @@ class ToolLLMClient(LLMClient):
     ) -> ModelTurn:
         start = time.perf_counter()
         attempt = 0
+        waits: list[float] = []
         while True:
             attempt += 1
             try:
@@ -29,9 +30,9 @@ class ToolLLMClient(LLMClient):
             except LLMTransientError as exc:
                 if attempt > self._max_retries:
                     raise LLMTransientError(
-                        f"{exc} (gave up after {attempt} attempts)"
+                        f"{exc} (gave up after {attempt} attempts, waited {sum(waits):.0f} s)"
                     ) from exc
-                self._sleep(self._backoff_delay(attempt - 1))
+                self._wait(attempt - 1, waits)
 
         if self.tracker is not None:
             latency = time.perf_counter() - start
@@ -45,6 +46,7 @@ class ToolLLMClient(LLMClient):
                     latency_s=latency,
                     time_to_first_token_s=latency,  # not streamed
                     attempts=attempt,
+                    retry_waits_s=waits,
                     cost_usd=estimate_cost(
                         self._provider.name,
                         self._provider.model,

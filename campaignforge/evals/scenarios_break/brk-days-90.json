@@ -1,0 +1,21 @@
+{
+  "id": "brk-days-90",
+  "category": "input_edge",
+  "request": "Launch a quarter-long lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+  "budget_usd": 9000,
+  "days": 90,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Upper bound of --days: 90 schedule days x 3 platforms = 270 rows summing to $9,000.00; queued posts inside the 90-day window and capped at 3 per platform (queue_ok)."
+}

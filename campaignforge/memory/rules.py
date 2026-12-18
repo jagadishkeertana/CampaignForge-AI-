@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 RuleKey = Literal["primary_color", "accent_color", "no_emoji", "max_hashtags",
-                  "hook_seconds", "preferred_cta", "tone", "banned_word", "note"]
+                  "hook_seconds", "preferred_cta", "tone", "banned_word", "banned_topic", "note"]
 PlatformScope = Literal["all", "linkedin", "instagram", "youtube"]
 
 # One active value per (key, platform). A new value replaces the old one (kept in history).
@@ -15,7 +15,7 @@ SINGLE_VALUE: frozenset[str] = frozenset(
     {"primary_color", "accent_color", "no_emoji", "max_hashtags", "hook_seconds",
      "preferred_cta", "tone"})
 # Many active values; adding an existing one is a no-op.
-MULTI_VALUE: frozenset[str] = frozenset({"banned_word", "note"})
+MULTI_VALUE: frozenset[str] = frozenset({"banned_word", "banned_topic", "note"})
 GLOBAL_ONLY: frozenset[str] = frozenset({"primary_color", "accent_color"})
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -60,6 +60,12 @@ class BrandRule(BaseModel):
             if not isinstance(v, str) or not 2 <= len(v) <= 40 or not re.search(r"\w", v):
                 raise ValueError("banned_word must be a word or short phrase")
             self.value = " ".join(v.casefold().split())
+        elif k == "banned_topic":  # "pricing" (a known topic, rag/topics.py) or literal words
+            from campaignforge.rag.topics import canonical_topic
+            topic = canonical_topic(v) if isinstance(v, str) else ""
+            if not 2 <= len(topic) <= 40 or not re.search(r"\w", topic):
+                raise ValueError("banned_topic must be a topic of 2 to 40 characters, e.g. pricing")
+            self.value = topic
         elif k in ("tone", "note"):
             limit = 120 if k == "tone" else 300
             if not isinstance(v, str) or not 2 <= len(v) <= limit:

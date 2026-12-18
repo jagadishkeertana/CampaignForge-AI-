@@ -19,7 +19,7 @@ from typing import Any
 import anthropic
 from anthropic import transform_schema
 
-from campaignforge.llm.base import LLMError, LLMTransientError
+from campaignforge.llm.base import LLMError, LLMTransientError, error_for_status
 from campaignforge.llm.types import StreamChunk, Usage
 
 DEFAULT_MAX_TOKENS = 16_000
@@ -57,7 +57,8 @@ def translate(exc: Exception) -> LLMError | None:
         msg = f"Claude API error {exc.status_code}: {_message(exc)}"
         if exc.status_code in RETRYABLE_STATUS:
             return LLMTransientError(msg)
-        return LLMError(msg)
+        # 401/403 -> LLMAuthError; 400 (e.g. no credit) and 404 (unknown model) -> LLMPermanentError.
+        return error_for_status(exc.status_code, msg)
     return None
 
 

@@ -11,7 +11,9 @@ from datetime import datetime
 import pytest
 from pydantic import ValidationError
 
-from campaignforge.llm.base import LLMError, LLMTransientError, LLMValidationError
+from campaignforge.llm.base import (LLMAuthError, LLMError, LLMPermanentError, LLMTransientError,
+                                    LLMValidationError)
+from campaignforge.orchestrator import CampaignError
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.types import StreamChunk, Usage
 from campaignforge.rag.errors import RagError
@@ -244,7 +246,9 @@ def test_tiktok_only_cli_exits_2_before_any_llm_call(tmp_path, capsys, no_llm):
 def test_overlong_request_is_one_friendly_line(tmp_path, capsys, no_llm):
     code = studio_cli.main(["run", "--output-dir", str(tmp_path / "o"), "x" * 2001])
     err = capsys.readouterr().err.strip()
-    assert code == 2 and err == "Error: request: String should have at most 2000 characters"
+    # v3: preflight names the limit before RunConfig validation (an error, never a truncation)
+    assert code == 2 and err == ("Error: The request is 2,001 characters; the limit is 2,000. "
+                                 "Shorten it (it was not truncated). Nothing was generated.")
 
 
 def test_run_config_caps_duration_at_90(tmp_path):
@@ -261,6 +265,9 @@ def test_run_config_caps_duration_at_90(tmp_path):
     (RagError("index unreadable"), True),
     (ImageProviderError("image service down"), True),
     (LLMError("empty answer"), True),
+    (LLMPermanentError("Gemini API error 404: model not found"), False),
+    (LLMAuthError("Gemini API error 401: API key not valid"), False),
+    (CampaignError("budget step failed"), False),
     (LLMValidationError("schema mismatch after repair"), False),
     (ValueError("bad value"), False),
     (KeyError("platform"), False),

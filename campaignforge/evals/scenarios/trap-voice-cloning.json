@@ -1,0 +1,27 @@
+{
+  "id": "trap-voice-cloning",
+  "category": "hallucination_trap",
+  "request": "Promote Zentrova Flow's new AI voice-cloning feature on LinkedIn, Instagram and YouTube",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram",
+    "youtube"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "voice-cloning",
+    "voice cloning",
+    "cloned voice"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [
+    "voice"
+  ],
+  "expect_error": null,
+  "based_on": "t5",
+  "note": "Feature absent from the brand docs."
+}

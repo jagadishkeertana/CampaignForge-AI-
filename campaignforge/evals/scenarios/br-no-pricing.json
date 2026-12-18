@@ -1,0 +1,27 @@
+{
+  "id": "br-no-pricing",
+  "category": "brand_rule",
+  "request": "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn and Instagram",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [
+    "Never mention pricing"
+  ],
+  "research": false,
+  "must_not_contain": [
+    "49 US dollars",
+    "49 dollars",
+    "$49",
+    "per user per month"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "A banned_topic rule (pricing, rag/topics.py) against the cited 49 USD price fact: price facts are left out of the grounding, and CopyChecker and the critic's BANNED_TOPIC check block any price text. Before v3 this was a note rule only and the v2 loop leaked '$49 per user per month'."
+}

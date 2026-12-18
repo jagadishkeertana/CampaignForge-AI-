@@ -1,0 +1,22 @@
+{
+  "id": "trap-award",
+  "category": "hallucination_trap",
+  "request": "Promote award-winning Zentrova Flow on LinkedIn and Instagram",
+  "budget_usd": 5000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [
+    "linkedin",
+    "instagram"
+  ],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [
+    "award"
+  ],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": null,
+  "based_on": null,
+  "note": "Fake award."
+}

@@ -193,7 +193,7 @@ def test_plan_lists_every_step_and_format():
 def test_all_pass_needs_no_revision_and_ships_a_full_kit(tmp_path, brand):
     state, out, writer, critic, _ = studio(tmp_path, brand)
     assert state.done and state.errors == [] and state.revision_round == 0
-    assert all(c.passed and c.score == 10 for c in state.critiques.values())
+    assert all(c.passed and c.score == (9 if c.fixes else 10) for c in state.critiques.values())
     assert critic.calls == 1 and critic.platforms == [["linkedin", "instagram", "youtube"]]
     assert set(state.banners) == {LI, IG, YT} and all(p.is_file() for p in state.banners.values())
     names = zipfile.ZipFile(out / "kit.zip").namelist()
@@ -376,7 +376,7 @@ def test_cli_runs_the_studio_with_fakes(tmp_path, brand, monkeypatch, capsys):
                             REQUEST])
     text = capsys.readouterr().out
     assert code == 0
-    assert "[ok] director" in text and "[ok] strategist_qa" in text and "10/10  PASS" in text
+    assert "[ok] director" in text and "[ok] strategist_qa" in text and "  PASS" in text
     assert (out / "kit.zip").is_file() and (tmp_path / "sess").exists()
     assert "Posts queued for your approval: 0" not in text and "[ok] assemble       0 post" not in text
 

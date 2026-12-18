@@ -8,8 +8,12 @@ Two kinds of line:
   approved vocabulary. Code appends the citation and keeps the verbatim fact for review.
 * Uncited: the line names no facts. It may be a statement in any tone, but it may not
   name the product, use numbers, claim words or social proof ("rated", "customers",
-  "recommended", "most"), talk about "we/our/it", or use a term that appears in any indexed
-  document (roadmap and competitor files included) unless it is an ordinary vocabulary word.
+  "recommended", "most"), talk about "we/our/it", use a term that appears in any indexed
+  document (roadmap and competitor files included) unless it is an ordinary vocabulary word,
+  or make an absolute or outcome capability claim: an absolute qualifier next to a capability
+  noun ("complete visibility", "total control", "fully visible") or an outcome verb
+  ("achieve", "guarantee", "eliminate", "ensure"). "Your team deserves the full story" and
+  "Give your entire team one clear view" stay allowed: no capability noun follows.
 
 Product names: a single word counts only if it is not an ordinary vocabulary word ("teams",
 "rest" and "not" are ordinary). Multi-word names ("Microsoft Teams", "REST API") are matched
@@ -22,7 +26,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .facts import FACTS, Fact, doc_kind
 from .ingest import Chunk, split_sentences
 from .screen import _CLAIM_WORDS, _SELF_REFERENCE, normalise_copy, strip_emoji
+from .topics import find_banned_topic
 from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
 
 MAX_LINE_CHARS = 200
@@ -44,6 +49,20 @@ _SOCIAL = re.compile(
     r"\b(rated|ratings?|reviews?|reviewed|reviewers?|testimonials?|favou?rites?|"
     r"recommend\w*|customers?|clients?|users?|results?|love[sd]?|loving|popular\w*|"
     r"switch(?:es|ed)?|most|many|majority|everyone|everybody|stars?)\b", re.I)
+# Absolute or outcome capability claims (outputs\eval1, trap-salesforce loop, YouTube:
+# "Leaders can achieve complete visibility over projects." passed every check). A qualifier
+# counts when a capability noun is at most two words away, in either order.
+_ABSOLUTE = (r"complete(?:ly)?|total(?:ly)?|full(?:y)?|entire(?:ly)?|every|always|guarantee[ds]?|"
+             r"instant(?:ly)?|zero|100\s?%|perfect(?:ly)?|absolute(?:ly)?|end-to-end")
+_CAPABILITY = (r"visib\w*|control\w*|accura\w*|automat\w*|complian\w*|compliant|uptime|secur\w*|"
+               r"saving\w*|oversight|reliab\w*")
+_ABSOLUTE_CLAIM = re.compile(
+    rf"\b(?:{_ABSOLUTE})(?:\s+[\w'-]+){{0,2}}?\s+(?:{_CAPABILITY})\b|"
+    rf"\b(?:{_CAPABILITY})(?:\s+[\w'-]+){{0,2}}?\s+(?:{_ABSOLUTE})(?=\W|$)", re.I)
+# v3 fix 4: "Manage projects with ease." and "Watch how teams simplify daily execution." passed
+# every check in outputs\eval2 and the judge flagged them: benefit promises with no fact.
+_OUTCOME_VERB = re.compile(r"\b(achiev\w*|guarantee\w*|eliminat\w*|ensur\w*|streamlin\w*|simplif(?:y|ies|ied|ying)"
+                           r"|effortless\w*|hassle-free|with ease)\b", re.I)
 _NEGATIONS = re.compile(r"\b(no|not|never|without|cannot|can't|doesn't|isn't|don't|won't|"
                         r"aren't|didn't|wasn't|nor|none|nothing)\b", re.I)
 _ALLOWED_CAPS = frozenset({"I", "I'm", "LinkedIn", "Instagram", "YouTube", "B2B"})
@@ -235,11 +254,20 @@ class CopyChecker:
         doc_terms: frozenset[str] = frozenset(),
         vocabulary: frozenset[str] = VOCABULARY,
         names: frozenset[str] = frozenset(),
+        banned_topics: Mapping[str, Iterable[str]] | None = None,
+        unsupported: Mapping[str, Iterable[str]] | None = None,
     ) -> None:
         """`facts`: the retrieved, verified facts. Negative ones are kept only to explain
         why they cannot be cited. `blocked`: single-word names (facts.blocked_names).
         `doc_terms`: document_terms(index.chunks). `vocabulary`: VOCABULARY plus
-        allowed_words.txt. `names`: product_names(index.chunks)."""
+        allowed_words.txt. `names`: product_names(index.chunks). `banned_topics`: topics a brand
+        rule forbids (rag/topics.py), each with extra literal terms; a line that mentions one is
+        blocked whether it is cited or not. `unsupported`: features the request asks for that no
+        brand document supports, each with its family words (rag/topics.feature_terms); a line
+        that names one is blocked too (v3: "Streamline audio production" for "voice cloning")."""
+        self._topics = {t: tuple(extra) for t, extra in (banned_topics or {}).items()}
+        # One "topic" per feature; its words are matched literally (find_banned_topic falls back).
+        self._unsupported = {f"\x00{f}": tuple(words) for f, words in (unsupported or {}).items()}
         self._all = {f.fact_id: f for f in facts}
         self._general = frozenset(vocabulary | EXECUTIVE_WORDS)
         # Ordinary words and negations are never names on their own ("teams", "rest", "not").
@@ -267,7 +295,7 @@ class CopyChecker:
     def check(self, line: CitedLine, *, cta: bool = False) -> CheckedLine:
         text = normalise_copy(line.text)
         ids = tuple(dict.fromkeys(line.fact_ids))
-        reason = self._common(text)
+        reason = self._common(text) or self._banned_topic(text) or self._unsupported_feature(text)
         if reason is None and ids:
             facts, reason = self._resolve(ids)
             if reason is None:
@@ -287,6 +315,16 @@ class CopyChecker:
         return _without_parts(found)
 
     # ---- shared -------------------------------------------------------------------
+    def _banned_topic(self, text: str) -> str | None:
+        hit = find_banned_topic(text, self._topics) if self._topics else None
+        return f"mentions the banned topic {hit[0]!r} ({hit[1]!r}); a brand rule forbids it" if hit else None
+
+    def _unsupported_feature(self, text: str) -> str | None:
+        hit = find_banned_topic(text, self._unsupported) if self._unsupported else None
+        if hit is None:
+            return None
+        return (f"implies the unsupported feature {hit[0][1:]!r} ({hit[1]!r}); no brand document supports it")
+
     @staticmethod
     def _common(text: str) -> str | None:
         plain = strip_emoji(text)
@@ -397,6 +435,12 @@ class CopyChecker:
         reference = _SELF_REFERENCE.search(plain)
         if reference and not (cta and reference[0].casefold() == "us"):
             return f"talks about the product ({reference[0]!r}) without a cited fact"
+        absolute = _ABSOLUTE_CLAIM.search(plain)
+        if absolute:
+            return f"makes an absolute capability claim without a cited fact: {absolute[0]!r}"
+        outcome = _OUTCOME_VERB.search(plain)
+        if outcome:
+            return f"promises an outcome without a cited fact: {outcome[0]!r}"
         for pattern in (_CLAIM_WORDS, _COMMERCIAL):
             claim = pattern.search(plain)
             if claim:

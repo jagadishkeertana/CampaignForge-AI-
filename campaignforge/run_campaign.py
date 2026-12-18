@@ -7,6 +7,7 @@ from pathlib import Path
 
 from campaignforge.config import ConfigError, get_settings
 from campaignforge.llm.base import LLMError
+from campaignforge.llm.client import client_options
 from campaignforge.llm.factory import PROVIDERS, build_embedder, build_tool_provider
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tracker import CostTracker
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = get_settings()
         tracker = CostTracker()
         provider = build_tool_provider(settings, args.provider)
-        client = ToolLLMClient(provider, max_retries=settings.max_retries, tracker=tracker)
+        client = ToolLLMClient(provider, **client_options(settings), tracker=tracker)
         runner = run_campaign_agent if args.mode == "agent" else run_campaign
         memory = None if args.no_memory else BrandMemory(args.memory)
         request = " ".join(args.request)

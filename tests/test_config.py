@@ -16,7 +16,7 @@ def clean_env(monkeypatch):
 def test_defaults_without_any_env():
     s = Settings(_env_file=None)
     assert s.default_provider == "gemini"
-    assert s.max_retries == 3
+    assert s.max_retries == 4
     assert s.gemini_api_key is None
 
 

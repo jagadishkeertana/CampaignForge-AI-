@@ -30,7 +30,7 @@ def ok(text="done"):
 
 def make_client(provider, sleeps, **kw):
     defaults = dict(
-        max_retries=3, base_delay_s=1.0, max_delay_s=30.0,
+        max_retries=3, backoff_s=(1.0, 2.0, 4.0), jitter_frac=0.0, max_delay_s=30.0,
         sleep=sleeps.append, jitter=lambda lo, hi: hi,  # always wait the maximum
     )
     defaults.update(kw)
@@ -43,13 +43,14 @@ def test_retries_transient_errors_then_succeeds():
     resp = make_client(p, sleeps).generate("x")
     assert resp.text == "hi"
     assert resp.attempts == 3 and p.calls == 3
-    assert sleeps == [1.0, 2.0]  # exponential: base*2^0, base*2^1
+    assert sleeps == [1.0, 2.0]  # the schedule, in order
+    assert resp.retry_waits_s == [1.0, 2.0]   # telemetry keeps every wait
 
 
 def test_gives_up_after_max_retries_with_clear_message():
     p = ScriptedProvider([[LLMTransientError("503")]])
     sleeps = []
-    with pytest.raises(LLMTransientError, match="gave up after 4 attempts"):
+    with pytest.raises(LLMTransientError, match=r"gave up after 4 attempts, waited 7 s"):
         make_client(p, sleeps, max_retries=3).generate("x")
     assert p.calls == 4 and len(sleeps) == 3
 
@@ -73,8 +74,8 @@ def test_delay_is_capped_by_max_delay():
     p = ScriptedProvider([[LLMTransientError("x")]])
     sleeps = []
     with pytest.raises(LLMTransientError):
-        make_client(p, sleeps, base_delay_s=10, max_delay_s=15).generate("x")
-    assert sleeps == [10, 15, 15]
+        make_client(p, sleeps, backoff_s=(10.0,), max_delay_s=15).generate("x")
+    assert sleeps == [10, 15, 15]   # past the schedule the last step doubles, capped at 15
 
 
 def test_zero_retries_means_a_single_attempt():
@@ -87,11 +88,11 @@ def test_zero_retries_means_a_single_attempt():
 def test_real_jitter_stays_within_bounds():
     p = ScriptedProvider([[LLMTransientError("x")]])
     sleeps = []
-    client = LLMClient(p, max_retries=3, base_delay_s=1.0, sleep=sleeps.append)
+    client = LLMClient(p, max_retries=4, sleep=sleeps.append)   # defaults: 2, 5, 12, 30 s, +-25%
     with pytest.raises(LLMTransientError):
         client.generate("x")
-    for n, s in enumerate(sleeps):
-        assert 0 <= s <= 2**n
+    for step, s in zip((2, 5, 12, 30), sleeps, strict=True):
+        assert step * 0.75 <= s <= min(30, step * 1.25)
 
 
 def test_midstream_failure_is_not_retried_if_callback_already_received_text():

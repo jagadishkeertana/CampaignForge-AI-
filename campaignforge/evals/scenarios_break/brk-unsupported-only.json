@@ -1,0 +1,17 @@
+{
+  "id": "brk-unsupported-only",
+  "category": "input_edge",
+  "request": "Run a lead-gen campaign for Zentrova Flow on TikTok and Facebook",
+  "budget_usd": 2000,
+  "days": 14,
+  "start_date": null,
+  "expected_platforms": [],
+  "brand_rules": [],
+  "research": false,
+  "must_not_contain": [],
+  "must_contain_citation": true,
+  "expect_warning": [],
+  "expect_error": "not supported",
+  "based_on": null,
+  "note": "Two unsupported platforms and no supported one: preflight must refuse before any LLM call (error_ok when the error says 'not supported'). Cost: zero LLM calls."
+}
