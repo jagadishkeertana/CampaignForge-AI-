@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CampaignForge</title>
+  <meta name="description" content="Create a campaign from one brief and check every product claim against its source.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-skip>Skip to content</a>
+  <header class="topbar">
+    <div class="container topbar__row">
+      <a class="wordmark" href="#/" aria-label="CampaignForge, all campaigns">CampaignForge</a>
+      <nav class="topbar__nav" aria-label="Main">
+        <a href="#/" data-nav="home">Campaigns</a>
+        <a href="#/new" data-nav="new">New campaign</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main" class="container" tabindex="-1">
+    <noscript>This page needs JavaScript to talk to the CampaignForge API.</noscript>
+  </main>
+  <p class="visually-hidden" id="announcer" role="status"></p>
+</body>
+</html>
