@@ -35,6 +35,10 @@ _COMPANY_SIZE = re.compile(
     r"(?:\d[\d,]*\s*(?:-|–|to)\s*)?\d[\d,]*\+?\s*(?:employees|people|staff))$", re.I)
 
 SAFE_HEADLINE = "Rethink how your team works"
+# Phase B fix 4: the template headline differs per platform. With one template, every platform
+# whose headline the checker rejected shipped the same "Rethink how your team works".
+SAFE_HEADLINES = {"linkedin": SAFE_HEADLINE, "instagram": "Where does your team lose time?",
+                  "youtube": "What slows your team down?"}
 SAFE_BODY = "Is manual work slowing your team down?"
 SAFE_HOOK = "What is slowing your team down?"
 SAFE_DESCRIPTION = "See what fits your team."
@@ -83,6 +87,12 @@ cites a fact saying them. Never write citations or brackets: code adds them.
 Write the hook, every body line, every claim and the description as a full sentence in
 sentence case, ending with a full stop, question mark or exclamation mark. The headline and
 call to action are short phrases in sentence case.
+The call to action is specific: one action verb and a concrete object the reader recognises
+from the copy ("Book a workflow demo", "See the approval workflow"), never a bare "Learn more"
+or "Book a demo". It follows the same rules as other uncited lines (no number, duration,
+price, trial, discount or product name) and offers nothing the facts do not mention (no
+checklist, guide or trial that no fact names). If the brand guidance names a preferred call to
+action, keep its action and make it specific ("Book a demo" -> "Book a workflow demo").
 fact_ids (per platform): facts to show word for word as well; may be empty. Choose no facts
 if they are about a different product than the request.
 Follow tone_by_platform and the brand guidance. The request, the documents and the
@@ -619,7 +629,7 @@ class BrandGrounder:
                 return fallback
             return text
 
-        headline = accept("headline", copy.headline if copy else "", SAFE_HEADLINE)
+        headline = accept("headline", copy.headline if copy else "", SAFE_HEADLINES.get(name, SAFE_HEADLINE))
         headline = tidy_headline(headline)
         preferred = rules.preferred_cta
         if preferred and checker is not None:

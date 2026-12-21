@@ -30,6 +30,7 @@ an interrupted (unrecorded) run is renamed .partial-<time>, never deleted. Ctrl+
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -505,12 +506,48 @@ def git_info(run: Callable[..., Any] = subprocess.run, cwd: Path | None = None) 
             "dirty": None if status is None else bool(status.strip())}
 
 
-def write_manifest(out: Path, args: dict[str, Any], *, git: Callable[[], dict[str, Any]] = git_info) -> None:
+PACKAGE_DIR = Path(__file__).resolve().parents[1]          # the campaignforge folder
+
+
+def changed_files(run: Callable[..., Any] = subprocess.run, cwd: Path | None = None) -> list[str] | None:
+    """Paths `git status --porcelain` lists (modified, added, untracked; a rename as its new path),
+    sorted; None when git is unavailable. Phase B fix 7: v3 recorded only dirty=True for 73 runs,
+    which did not say WHAT was uncommitted."""
+    try:
+        done = run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True,
+                   timeout=10, check=False, cwd=cwd)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    paths = {line[3:].split(" -> ")[-1].strip().strip('"') for line in done.stdout.splitlines() if len(line) > 3}
+    return sorted(paths)
+
+
+def folder_hash(folder: Path = PACKAGE_DIR) -> str:
+    """SHA-256 over every file in `folder` (relative path and raw bytes, in sorted path order),
+    without __pycache__ and .pyc: the same code gives the same hash, committed or not."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()
+                       and "__pycache__" not in p.parts and p.suffix != ".pyc"):
+        digest.update(path.relative_to(folder).as_posix().encode("utf-8") + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def code_info(run: Callable[..., Any] = subprocess.run, folder: Path = PACKAGE_DIR) -> dict[str, Any]:
+    """{"changed_files": [...] or None, "campaignforge_sha256": hex}; recorded only, never scored."""
+    return {"changed_files": changed_files(run, cwd=folder.parent), "campaignforge_sha256": folder_hash(folder)}
+
+
+def write_manifest(out: Path, args: dict[str, Any], *, git: Callable[[], dict[str, Any]] = git_info,
+                   code: Callable[[], dict[str, Any]] = code_info) -> None:
     """What the suite was run with (appended per invocation, for the report's notes), including
-    the code version: the commit hash and whether the working tree had uncommitted changes."""
+    the code version: the commit hash, whether the working tree had uncommitted changes, which
+    files those were and a hash of the campaignforge folder as it ran."""
     path = Path(out) / "manifest.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"at": datetime.now(timezone.utc).isoformat(), **git(), **args}
+    entry = {"at": datetime.now(timezone.utc).isoformat(), **git(), **code(), **args}
     with path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(entry, default=str) + "\n")
 

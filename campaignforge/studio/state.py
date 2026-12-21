@@ -88,6 +88,9 @@ class AssetCritique(BaseModel):
     # Features the request asks for that no brand document mentions (request-level, so every
     # platform critiqued in the same call carries the same list).
     missing_features: list[str] = Field(default_factory=list)
+    # Reviewer suggestions that failed the copy checks and were not given to the writer, each
+    # with its reason (critic.vet_fixes). Shown as warnings.
+    dropped_fixes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _hard_failures_cap_the_score(self) -> "AssetCritique":
@@ -229,6 +232,8 @@ class CampaignState(BaseModel):
     plan_steps: list[PlanStep] = Field(default_factory=list)
     research_notes: str = ""
     research_done: bool = False
+    # Topic -> why its research section is empty (orchestrator.GAP_*): shown in the UI.
+    research_gaps: dict[str, str] = Field(default_factory=dict)
     grounding: GroundingSnapshot | None = None
     copies: dict[Platform, CitedPlatformCopy] = Field(default_factory=dict)
     banners: dict[Platform, Path] = Field(default_factory=dict)

@@ -69,13 +69,14 @@ from campaignforge.memory.apply import banned_in
 from campaignforge.memory.rules import BrandRule
 from campaignforge.orchestrator import strip_citations
 from campaignforge.rag.cited_copy import CitedLine
-from campaignforge.rag.pipeline import SAFE_CTA, SAFE_DESCRIPTION, SAFE_HEADLINE, SAFE_HOOK
+from campaignforge.rag.pipeline import SAFE_CTA, SAFE_DESCRIPTION, SAFE_HEADLINE, SAFE_HEADLINES, SAFE_HOOK
 from campaignforge.rag.topics import find_banned_topic
 from campaignforge.rag.screen import has_emoji, normalise_copy
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platform
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
 from campaignforge.studio.formats import headline_problem
+from campaignforge.studio.preflight import campaign_words_only
 from campaignforge.studio.rubric import FIX_CAP_RULE, cap_for_fixes, shared_anchors
 from campaignforge.studio.state import (HARD_FAILURE_SCORE_CAP, AssetCritique, CampaignState,
                                         GroundingSnapshot, HardCheck, RubricKey)
@@ -85,6 +86,9 @@ AUDIENCE = "_audience"  # key for the reply's audience findings inside llm_rubri
 FEATURES = "_features"  # key for the reply's requested features
 CTA_MAX_CHARS = 30
 EMPTY_HEADLINE_CAP = 7.0   # below the default pass score of 8, so the loop rewrites it
+# Phase B fix 4: v3 mp-launch-3p loop r3 shipped "Where does work get stuck?" on Instagram and
+# YouTube; round 1 rewrote Instagram only and nothing compared it with YouTube's headline.
+DUPLICATE_HEADLINE_CAP = 7.0
 BUDGET_TOLERANCE_CENTS = 1
 SPLIT_TOLERANCE_PCT = 0.01
 # Pixels within ACCENT_TOLERANCE per channel of the accent colour needed to count it as used.
@@ -138,7 +142,12 @@ In unsupported_audience do the same for the audience persona and pain_points (ph
 exact pain point or persona words). Leave both empty when there is none.
 The writer may NOT add product facts, numbers, prices, customer names or outcomes (product
 claims come only from cited documents) and may not use any word under blocked_words, so never
-ask for those. Return at most 3 fixes per platform, each a concrete edit to a named field, for
+ask for those. A line you suggest (or describe with "a line about ...") for the headline, hook,
+description, CTA or post_text_uncited follows the writer's rules for uncited lines: no product or
+integration name, number, duration, price, trial, claim word (automate, simplify, streamline,
+helps, connects, saves, free, all, every), social proof or outcome promise, and no word under
+blocked_words. Code checks every suggestion with the same checker and drops one that breaks a
+rule, so such a fix is wasted. Return at most 3 fixes per platform, each a concrete edit to a named field, for
 example: Change the headline to "..." or Replace the description with a line about ... .
 No general advice. If visual_text_alignment is below 2, set visual_prompt to a better
 background-image prompt (scene only: no text, words, letters, logos or product claims);
@@ -573,8 +582,8 @@ def note_grounding(report: HardCheckReport, state: CampaignState, brief: Creativ
     description = _description(state, report.platform)
     if description.strip() == SAFE_DESCRIPTION:
         report.fallbacks.append(f"description fell back to the template {SAFE_DESCRIPTION!r}")
-    if brief.headline.strip() == SAFE_HEADLINE:
-        report.fallbacks.append(f"headline fell back to the template {SAFE_HEADLINE!r}")
+    if brief.headline.strip() in {SAFE_HEADLINE, *SAFE_HEADLINES.values()}:
+        report.fallbacks.append(f"headline fell back to the template {brief.headline.strip()!r}")
     if brief.cta.strip() == SAFE_CTA:
         report.fallbacks.append(f"CTA fell back to the template {SAFE_CTA!r}")
     if SAFE_HOOK in brief.primary_text:
@@ -767,9 +776,37 @@ def missing_features(request: str, corpus: str, features: Iterable[RequestedFeat
         feature, key = " ".join(item.feature.split()), normalise(item.key_term)
         if not key or not contains(request, feature) or not contains(feature, key):
             continue
+        if campaign_words_only(key):   # Phase B fix 5: "awareness push", "LinkedIn-only"
+            continue
         if not contains(corpus, key) and all(k != key for _, k in out):
-            out.append((feature, key))
+            out.append((feature_span(feature, key), key))
     return out
+
+
+FEATURE_MAX_WORDS = 8
+
+
+def feature_span(feature: str, key: str, context: int = 3) -> str:
+    """A long feature phrase cut down to its key term and up to `context` words on each side,
+    within one clause: v3 mp-7day reported the whole request as the missing feature."""
+    words = feature.split()
+    if len(words) <= FEATURE_MAX_WORDS:
+        return feature
+    norm = [normalise(w) for w in words]
+    target = key.split()
+    for i in range(len(words)):
+        j, got = i, []
+        while j < len(words) and len(" ".join(got).split()) < len(target):
+            got.append(norm[j])
+            j += 1
+        if " ".join(got).split()[:len(target)] == target:
+            lo, hi = i, j
+            while lo > 0 and i - lo < context and not re.search(r"[,;:.]$", words[lo - 1]):
+                lo -= 1
+            while hi < len(words) and hi - j < context and not re.search(r"[,;:.]$", words[hi - 1]):
+                hi += 1
+            return " ".join(words[lo:hi]).rstrip(",;:.")
+    return feature
 
 
 def usable_fix(fix: str, terms: Iterable[str], cited: Iterable[str]) -> bool:
@@ -784,6 +821,97 @@ def usable_fix(fix: str, terms: Iterable[str], cited: Iterable[str]) -> bool:
         if any(g in normalise(c) for c in cited for g in grams):
             return False
     return True
+
+
+# ---------- critic suggestions must pass our own copy rules (Phase B fix 6) ---------------
+# v3: the critic suggested "Book a 15-minute workflow demo" 87 times and a hook "Watch how
+# Zentrova Flow automates operations in seconds."; CopyChecker rejects both, so the writer was
+# asked for copy it could never ship. Every quoted suggestion in an LLM fix is now checked with
+# the same checker (and brand banned words, CTA length) before the fix reaches the writer.
+# Double quotes, or single quotes right after "to/with/as" ("Replace the headline with 'Streamline
+# ...'"). Other single quotes name existing text or blocked words ("Avoid 'hours' in ...").
+_SUGGESTION = re.compile(r'"([^"\n]{2,400})"|\b(?:to|with|as)\s+\'([^\'\n]{2,400})\'(?=[\s.,;:]|$)')
+_FIX_FIELD = re.compile(r"\b(cta|call to action|headline|hook|description|hashtags?|post_text_uncited|"
+                        r"post text|caption|slides?|title|on-screen text|voiceover|body)\b", re.I)
+# Phase B fix 2: an unquoted topic for an uncited field ("Replace the description with a line about
+# connecting Slack and Google Sheets") asks for a product claim the writer may not make; in v3
+# tb-realloc-linkedin the writer followed such fixes, the checker dropped the lines and the
+# template came back, so the loop ended no better (or worse) than it started.
+_ABOUT = re.compile(r"\b(?:line|sentence|one|text|phrase|hook|headline|description|cta)\s+about\s+"
+                    r"(.+?)(?:,|;|\.\s|\.?$)", re.I)
+_CITED_FIX = re.compile(r"\bcit(?:e|ed|ing|ation)\b", re.I)
+
+
+def _fix_field(fix: str, before: str) -> str:
+    """The field a quoted suggestion is for: the last field named before the quote, else the first."""
+    found = _FIX_FIELD.findall(before) or _FIX_FIELD.findall(fix)
+    name = found[-1].casefold() if found else "line"
+    return "CTA" if name in ("cta", "call to action") else name
+
+
+def _current_texts(state: CampaignState, brief: CreativeBrief) -> list[str]:
+    """What the asset already says: a quote of it is a reference, not a suggestion."""
+    texts = [brief.headline, brief.cta, brief.primary_text, _description(state, brief.platform)]
+    return [normalise(t) for t in texts if t]
+
+
+def vet_fixes(fixes: Sequence[str], state: CampaignState, platform: Platform,
+              checker: CopyCheckerLike | None, banned_words: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+    """(fixes to give the writer, notes for the warnings). A fix whose quoted suggestion fails the
+    copy checks is rewritten as an instruction for that field without the rejected text; the
+    note records the rejected text and why. Without a checker (strict mode) fixes pass as they are."""
+    if checker is None:
+        return list(fixes), []
+    banned = set(banned_words)
+    current = _current_texts(state, _brief(state, platform))
+    kept: list[str] = []
+    notes: list[str] = []
+    for fix in fixes:
+        fix_text = fix.replace("\u201c", '"').replace("\u201d", '"')
+        problem: tuple[str, str, str] | None = None
+        for match in _SUGGESTION.finditer(fix_text):
+            suggestion = normalise_copy(match[1] or match[2])
+            if not suggestion or any(normalise(suggestion) in c for c in current):
+                continue   # quotes the asset's own text
+            label = _fix_field(fix_text, fix_text[:match.start()])
+            is_cta = label == "CTA"
+            spoken = suggestion.lstrip("#") if label.startswith("hashtag") else suggestion
+            reason = None
+            if is_cta and len(suggestion) > CTA_MAX_CHARS:
+                reason = f"a CTA is at most {CTA_MAX_CHARS} characters"
+            word = banned_in(spoken, banned) if banned else None
+            reason = reason or (f"uses the banned word {word!r}" if word else None)
+            reason = reason or checker.check(CitedLine(text=spoken[:400]), cta=is_cta).reason
+            if reason:
+                problem = (label, suggestion, reason)
+                break
+        about = _ABOUT.search(fix_text) if problem is None and not _CITED_FIX.search(fix_text) else None
+        if about is not None:
+            topic = normalise_copy(about[1])
+            word = banned_in(topic, banned) if banned else None
+            reason = (f"uses the banned word {word!r}" if word else
+                      checker.check(CitedLine(text=topic[:400])).reason if topic else None)
+            if reason:
+                problem = (_fix_field(fix_text, fix_text[:about.start(1)]), f"a line about {topic}", reason)
+        if problem is None:
+            kept.append(fix)
+            continue
+        label, suggestion, reason = problem
+        notes.append(f"{platform.value}: reviewer suggestion for the {label} {suggestion!r} dropped, "
+                     f"it fails the copy checks ({reason})")
+        if label == "CTA":
+            rewrite = (f"Make the {platform.value} CTA specific: one action and a concrete object from the "
+                       "copy, with no number, duration, price, trial or product name.")
+            if rewrite not in kept:
+                kept.append(rewrite)
+            continue
+        head = f"Rewrite the {platform.value} {label} so it passes the copy checks (rejected: "
+        same = next((i for i, k in enumerate(kept) if k.startswith(head)), None)
+        if same is None:   # one rewrite per field, so dropped suggestions do not use up the fix slots
+            kept.append(f"{head}{reason}).")
+        elif reason not in kept[same]:
+            kept[same] = f"{kept[same][:-2]}; {reason})."
+    return kept, notes
 
 
 def _cited_texts(state: CampaignState, platform: Platform) -> list[str]:
@@ -854,6 +982,32 @@ def llm_rubric(state: CampaignState, reports: dict[Platform, HardCheckReport],
     return rubrics, None
 
 
+def headline_key(headline: str) -> str:
+    """Headlines compared without case, punctuation or spacing ("Where does work get stuck?")."""
+    return normalise(headline)
+
+
+def duplicate_headlines(state: CampaignState, wanted: Sequence[Platform]) -> dict[Platform, Platform]:
+    """Platform -> the platform whose headline it repeats, for every platform being critiqued now
+    that must change. Within a group of equal headlines one keeps it: a platform not critiqued in
+    this round (its copy is final) if there is one, else the first in the blueprint's order."""
+    briefs = state.blueprint.creative_briefs  # type: ignore[union-attr]
+    groups: dict[str, list[Platform]] = {}
+    for brief in briefs:
+        key = headline_key(brief.headline)
+        if key:
+            groups.setdefault(key, []).append(brief.platform)
+    out: dict[Platform, Platform] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keeper = next((p for p in members if p not in wanted), members[0])
+        for p in members:
+            if p != keeper and p in wanted:
+                out[p] = keeper
+    return out
+
+
 def _merge_fixes(hard: list[str], blocked: str | None, fallbacks: list[str], llm: list[str]) -> list[str]:
     """Hard-failure fixes first; the blocked-word fix always keeps a slot when present."""
     ordered = (hard[:MAX_FIXES - 1] + [blocked] + hard[MAX_FIXES - 1:]) if blocked else list(hard)
@@ -904,6 +1058,7 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
     round_phrases = [ph for found in implied_by.values() for ph, _, _ in found]
     terms = list(dict.fromkeys(list(state.unsupported_terms) + round_terms))
 
+    repeats = duplicate_headlines(state, list(reports))
     out: dict[Platform, AssetCritique] = {}
     for platform, report in reports.items():
         rubric = rubrics.get(platform)
@@ -921,12 +1076,20 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
             score = min(score, HARD_FAILURE_SCORE_CAP)
         llm_fixes = [f for f in (rubric.fixes if rubric is not None else [])
                      if usable_fix(f, terms + round_phrases, _cited_texts(state, platform))]
+        llm_fixes, dropped = vet_fixes(llm_fixes, state, platform, checker_for(platform),
+                                       {str(r.value) for r in _applies(brand_rules, "banned_word", platform)})
         weak = headline_problem(_brief(state, platform).headline)
         if weak == "empty":   # "Watch now": rewrite it, whatever the LLM scored
             score = min(score, EMPTY_HEADLINE_CAP)
         if weak:
             llm_fixes = [f"Rewrite the {platform.value} headline in 3 to 8 words that name a concrete problem "
                          f"of {state.blueprint.target_audience.persona}.", *llm_fixes]
+        other = repeats.get(platform)
+        if other is not None:   # the same headline on two platforms: this one is rewritten
+            score = min(score, DUPLICATE_HEADLINE_CAP)
+            headline = _brief(state, platform).headline
+            llm_fixes = [f"Rewrite the {platform.value} headline: {headline!r} is already the {other.value} "
+                         f"headline; give {platform.value} a different one.", *llm_fixes]
         fixes = _merge_fixes(report.fixes, blocked_words_fix(report), fallback_fixes(report, state), llm_fixes)
         score = cap_for_fixes(score, fixes)   # 10 with a listed fix is a contradiction: at most 9
         out[platform] = AssetCritique(
@@ -943,6 +1106,7 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
             unsupported_terms=list(dict.fromkeys([c for _, c, _ in implied] + audience_terms
                                                  + [k for _, k in missing])),
             missing_features=[f for f, _ in missing],
+            dropped_fixes=dropped,
         )
     return out
 

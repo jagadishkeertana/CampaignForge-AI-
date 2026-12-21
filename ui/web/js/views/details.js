@@ -95,14 +95,17 @@ export function scheduleTab(c) {
 
 export function researchTab(c) {
   const sections = researchSections(c.research_notes);
+  const gaps = new Map((c.research_gaps || []).map((g) => [g.topic, g.reason]));
   if (!sections.length) {
     return emptyState('No research notes', isRunning(c) ? 'Notes appear here if web research is on and the researcher has finished.'
-      : 'Web research was off for this run, or it returned nothing.', null);
+      : gaps.size ? [...gaps].map(([t, r]) => `${t}: ${r}.`).join(' ') : 'Web research was off for this run, or it returned nothing.', null);
   }
   return [
     h('p', { class: 'note' }, 'These notes come from web search and have not been verified. They are never used as product claims.'),
     h('div', { class: 'research' }, sections.map((s, n) => h('section', { class: 'block' }, h('h2', {}, s.title),
-      h('ul', {}, s.items.map((item, i) => note(c, item, `${n}-${i}`)))))),
+      gaps.has(s.title)
+        ? h('p', { class: 'gap', role: 'status' }, h('strong', {}, 'Empty. '), `Why: ${gaps.get(s.title)}.`)
+        : h('ul', {}, s.items.map((item, i) => note(c, item, `${n}-${i}`)))))),
   ];
 }
 

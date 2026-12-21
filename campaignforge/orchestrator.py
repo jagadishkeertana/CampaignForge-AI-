@@ -36,6 +36,17 @@ RESEARCH_MAX_COMPETITORS = 4  # asked for, because the source check drops some (
 NO_RESULTS = "No reliable results found."
 COMPETITORS_DROPPED = ("Research: {n} competitor finding(s) left out, because no search result both named the "
                        "company and said {phrase!r}: {names}")
+# Phase B fix 3: why a section is empty, one reason per topic (research(explain=...)). Before, only
+# "searched and got 0 results" was explained; v3 mp-60day single r3 and tb-linkedin-finance loop r1
+# had empty sections and no warning at all.
+GAP_NOT_SEARCHED = "no search was made for this topic"
+GAP_NO_RESULTS = "the searches returned no results; the search engines may be blocking requests"
+GAP_NO_LINK = ("the searches returned {hits} result(s), but the {n} note(s) written for it did not cite a "
+               "link that a search returned")
+GAP_NO_NOTE = "the searches returned {hits} result(s), but the researcher wrote no note from them"
+GAP_COMPETITORS = ("{n} company finding(s) were left out because no search result both named the company and "
+                   "said {phrase!r}: {names}")
+GAP_WARNING = "Research: {topic} is empty: {reason}."
 NO_RESULTS_WARNING = "Research: no results for {topic}; the search engines may be blocking requests."
 RESEARCH_SYSTEM = (
     "You are a marketing researcher. Use search_trends at most 3 times in total: one search for "
@@ -264,7 +275,7 @@ def research(
     client: ToolLLMClient, blueprint: CampaignBlueprint, request: str, searcher: Searcher, *,
     product: ProductCategory | None = None, today: date | None = None,
     sleep: Callable[[float], None] = _sleep, trace: Callable[[str], None] | None = None,
-    warn: Callable[[str], None] | None = None,
+    warn: Callable[[str], None] | None = None, explain: Callable[[str, str], None] | None = None,
 ) -> str:
     """Web research through the tool loop. Never fatal: returns a note on failure.
 
@@ -280,7 +291,8 @@ def research(
 
     With a verified category, a Competitors bullet is kept only if the search result it cites
     says the category's key phrase and names the bullet's company (competitor_source_ok).
-    `warn` receives NO_RESULTS_WARNING for each section whose searches all came back empty."""
+    `warn` receives NO_RESULTS_WARNING for each section whose searches all came back empty.
+    `explain(topic, reason)` receives one reason for EVERY empty section (GAP_* texts)."""
     seen_urls: set[str] = set()
     links: dict[str, str] = {}   # short link -> real URL: search links can be 300+ characters of
     short: dict[str, str] = {}   # redirect token, and one miscopied character would lose the bullet
@@ -375,15 +387,33 @@ def research(
                 better = supporting_source(bullet, sources, phrase) if len(urls) == 1 else None
                 if better is not None:
                     return real_urls[better]
-                dropped.append(", ".join(dict.fromkeys(bullet_names(bullet))) or "no company named")
+                names = ", ".join(company_names(bullet)) or "no company named"
+                why = competitor_drop_reason(bullet, sources, phrase)
+                dropped.append(f"{names} ({why})" if why else names)
                 return False
-    notes = shape_research_notes(result.text, seen_urls, links, accept=accept)
+    rejected: dict[str, int] = {}
+    notes = shape_research_notes(result.text, seen_urls, links, accept=accept, rejected=rejected)
     if warn is not None:
         if dropped:
             warn(COMPETITORS_DROPPED.format(n=len(dropped), phrase=phrase, names="; ".join(dropped)[:200]))
         for topic, count in hits.items():
             if count == 0 and f"## {topic}\n{NO_RESULTS}" in notes:
                 warn(NO_RESULTS_WARNING.format(topic=topic))
+    if explain is not None:
+        for topic in RESEARCH_TOPICS:
+            if f"## {topic}\n{NO_RESULTS}" not in notes:
+                continue
+            if topic not in hits:
+                reason = GAP_NOT_SEARCHED
+            elif hits[topic] == 0:
+                reason = GAP_NO_RESULTS
+            elif topic == RESEARCH_TOPICS[0] and dropped:
+                reason = GAP_COMPETITORS.format(n=len(dropped), phrase=phrase, names="; ".join(dropped)[:300])
+            elif rejected.get(topic):
+                reason = GAP_NO_LINK.format(hits=hits[topic], n=rejected[topic])
+            else:
+                reason = GAP_NO_NOTE.format(hits=hits[topic])
+            explain(topic, reason)
     return notes
 
 
@@ -420,29 +450,105 @@ def _has_phrase(text: str, phrase: str) -> bool:
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
+# Phase B fix 3. Live and v3 warnings named "companies" that were ordinary words opening a clause:
+# "Workato: Focuses on ...", "Apollo.io: Offers ...", "Make: Listed as ...", "Tray.io: Provides
+# API-first ...". The source rarely repeats the verb, so a supported company was dropped. And the
+# reverse: "Hidden operational bottlenecks ..." (outputs\research_check.txt) was KEPT as a
+# Competitors bullet, because its only "name", the opening word, matched "hidden" in any case.
+_CLAUSE_END = re.compile(r"(?:^|[:;.!?]|\s[-\u2013\u2014])[\s\"'(*_]*$")
+_VERB_FORM = re.compile(r"[A-Z][a-z]+(?:s|es|ed|ing)")   # "Offers", "Focuses", "Listed", "Featuring"
+_PLAIN = re.compile(r"[A-Z][a-z]+")                      # "Zapier"; not "UiPath", "Make.com", "API-first"
+
+
+def _name_tokens(bullet: str) -> list[tuple[str, bool, int, int]]:
+    """(token, opens a clause, start, end) for each capitalised word outside links, after an
+    ordinary opening word and without grammar words or acronyms ("API-first")."""
+    text = _URL.sub(lambda m: " " * len(m[0]), bullet)
+    first = re.match(r"[\s*_\"'(]*([\w-]+)", text)
+    skip_to = first.end() if first is not None and first[1].casefold() in _LEAD_WORDS else 0
+    out: list[tuple[str, bool, int, int]] = []
+    for m in _NAME.finditer(text):
+        token = m[0]
+        if m.start() < skip_to or token.casefold() in _NOT_A_NAME or token.split("-")[0].casefold() in _NOT_A_NAME:
+            continue
+        out.append((token, bool(_CLAUSE_END.search(text[skip_to:m.start()])), m.start(), m.end()))
+    return out
+
+
+def _names(bullet: str) -> list[tuple[str, bool, int, int]]:
+    """Name tokens without a verb that opens a later clause ("Workato: Focuses on ...")."""
+    kept: list[tuple[str, bool, int, int]] = []
+    for token in _name_tokens(bullet):
+        if kept and token[1] and _VERB_FORM.fullmatch(token[0]):
+            continue
+        kept.append(token)
+    return kept
+
+
 def bullet_names(bullet: str) -> list[str]:
     """Capitalised words in a bullet (with a domain ending such as "Make.com"), minus grammar
-    words and anything inside its links: the companies the bullet names."""
-    text = _URL.sub(" ", bullet)
-    first = re.match(r"[\s*_\"'(]*([\w-]+)", text)
-    if first is not None and first[1].casefold() in _LEAD_WORDS:
-        text = text[first.end():]
-    return [n for n in _NAME.findall(text) if n.casefold() not in _NOT_A_NAME]
+    words, anything inside its links and verbs that open a later clause: the companies' words."""
+    return [t for t, _, _, _ in _names(bullet)]
+
+
+def company_names(bullet: str) -> list[str]:
+    """bullet_names joined where adjacent: "Microsoft Power Automate", not three companies."""
+    text = _URL.sub(lambda m: " " * len(m[0]), bullet)
+    groups: list[list[Any]] = []
+    for token, _, start, end in _names(bullet):
+        if groups and text[groups[-1][2]:start] == " ":
+            groups[-1][0] += " " + token
+            groups[-1][2] = end
+        else:
+            groups.append([token, start, end])
+    return list(dict.fromkeys(g[0] for g in groups))
+
+
+def _in_source(name: str, source_text: str) -> bool:
+    """A plain word ("Zapier") must appear with its capital; "UiPath", "Make.com" in any case."""
+    flags = 0 if _PLAIN.fullmatch(name) else re.IGNORECASE
+    return re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", source_text, flags) is not None
+
+
+def _checked_names(bullet: str, source_text: str, phrase: str) -> list[str]:
+    category_words = set(phrase.split())
+    names = []
+    for token, opens, _, _ in _names(bullet):
+        if all(w.casefold().removesuffix("s") in category_words or w.casefold() in category_words
+               for w in re.split(r"[-.]", token) if w):
+            continue   # "Workflow-automation ..." is the category, not a name
+        if (opens and _PLAIN.fullmatch(token) and not _in_source(token, source_text)
+                and re.search(r"(?<![\w])" + re.escape(token.casefold()) + r"(?![\w])", source_text)):
+            continue   # a sentence opener the source uses as an ordinary word ("Hidden", "Teams")
+        names.append(token)
+    return names
 
 
 def competitor_source_ok(bullet: str, source_text: str, phrase: str) -> bool:
     """Keep a Competitors bullet only if its cited source's title or snippet (a) contains the
     category's key phrase and (b) names every company the bullet names. This checks what the
     source SAYS, not whether the source is right. Strict on purpose: a capitalised word the source
-    lacks drops the bullet, except an ordinary opening word (_LEAD_WORDS: "Companies like Zapier")."""
-    category_words = set(phrase.split())
-    names = [n for n in bullet_names(bullet)    # "Workflow-automation ..." is the category, not a name
-             if not all(w.casefold().removesuffix("s") in category_words or w.casefold() in category_words
-                        for w in re.split(r"[-.]", n) if w)]
+    lacks drops the bullet, except an ordinary opening word (_LEAD_WORDS: "Companies like Zapier"),
+    a verb opening a later clause ("Workato: Focuses on ...") or a sentence opener the source uses
+    in lower case. A bullet that names no company is dropped."""
+    names = _checked_names(bullet, source_text, phrase)
     if not names or not _has_phrase(source_text, phrase):
         return False
-    return all(re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", source_text, re.IGNORECASE)
-               for n in names)
+    return all(_in_source(n, source_text) for n in names)
+
+
+def competitor_drop_reason(bullet: str, sources: dict[str, str], phrase: str) -> str:
+    """Why no search result supports a dropped Competitors bullet, in a few words."""
+    every = " ".join(sources.values())
+    names = _checked_names(bullet, every, phrase)
+    if not names:
+        return "names no company"
+    missing = [n for n in names if not _in_source(n, every)]
+    if missing:
+        return f"no search result names {', '.join(dict.fromkeys(missing))}"
+    if not any(_has_phrase(t, phrase) and all(_in_source(n, t) for n in names) for t in sources.values()):
+        return f"the results that name it do not say {phrase!r}"
+    return "its numbers are not in the result that names it"
 
 
 _URL = re.compile(r"https?://[^\s\]>]+", re.IGNORECASE)
@@ -486,7 +592,8 @@ def supporting_source(bullet: str, sources: dict[str, str], phrase: str) -> str 
 
 
 def shape_research_notes(text: str, seen_urls: set[str], links: dict[str, str] | None = None,
-                         accept: Callable[[str | None, str, list[str]], bool | str] | None = None) -> str:
+                         accept: Callable[[str | None, str, list[str]], bool | str] | None = None,
+                         rejected: dict[str, int] | None = None) -> str:
     """The researcher's answer as three '## Topic' sections of at most RESEARCH_MAX_BULLETS
     bullets, each citing only URLs the search returned; an empty section says NO_RESULTS.
     `links` maps the short links the model saw to the real URLs, which are what is shown.
@@ -513,7 +620,12 @@ def shape_research_notes(text: str, seen_urls: set[str], links: dict[str, str] |
     for target, bullet in items:
         urls = [_trim_url(u) for u in _URL.findall(bullet)]
         known = all(_url_key(u) in seen_urls or _url_key(u) in links for u in urls)
-        if not urls or not known or len(target) >= RESEARCH_MAX_BULLETS:
+        if not urls or not known:
+            topic = next((t for t, b in sections.items() if b is target), None)
+            if rejected is not None and topic is not None:   # `rejected`: per topic, bullets without a returned link
+                rejected[topic] = rejected.get(topic, 0) + 1
+            continue
+        if len(target) >= RESEARCH_MAX_BULLETS:
             continue
         if accept is not None:
             topic = next((t for t, b in sections.items() if b is target), None)
@@ -691,18 +803,42 @@ def stage_copy(grounder: BrandGrounder | None, client: ToolLLMClient, blueprint:
     return blueprint, grounding, brand_color, list(grounding.warnings) if grounding is not None else []
 
 
+def empty_research_sections(notes: str) -> list[str]:
+    """Topics whose '## Topic' section holds no bullet (NO_RESULTS, or emptied by a filter)."""
+    out = []
+    for topic in RESEARCH_TOPICS:
+        head = f"## {topic}"
+        if head not in notes:
+            continue
+        body = notes.split(head, 1)[1].split("\n## ", 1)[0]
+        if not any(line.lstrip().startswith("- ") for line in body.splitlines()):
+            out.append(topic)
+    return out
+
+
+GAP_FILTERED = "its notes named our own product and were removed (web text is never a product source)"
+
+
 def stage_research(client: ToolLLMClient, blueprint: CampaignBlueprint, request: str,
                    searcher: Searcher, do_research: bool, grounding: Grounding | None,
-                   ) -> tuple[str, list[str]]:
-    """2. Research (optional, never fatal). Returns (notes, warnings)."""
+                   gaps: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """2. Research (optional, never fatal). Returns (notes, warnings). `gaps`, when given, is
+    filled with topic -> why its section is empty, for every empty section (GAP_* texts)."""
     warnings: list[str] = []
+    found: dict[str, str] = {}
     notes = (research(client, blueprint, request, searcher, product=grounding_category(grounding),
-                      warn=warnings.append)
+                      warn=warnings.append, explain=found.__setitem__)
              if do_research else "")
-    if notes.startswith(("Research unavailable", "Research stopped")):
+    failed = notes.startswith(("Research unavailable", "Research stopped"))
+    if failed:
         warnings.append(notes)
+    if gaps is not None and failed:
+        gaps.update({t: notes.rstrip(".") for t in RESEARCH_TOPICS})
     if grounding is not None:
         notes = grounding.filter_notes(notes)
+    if gaps is not None and do_research and not failed:
+        for topic in empty_research_sections(notes):
+            gaps[topic] = found.get(topic, GAP_FILTERED)
     return notes, warnings
 
 

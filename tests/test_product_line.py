@@ -35,11 +35,16 @@ ANCHOR_SOURCE = ("Zentrova Flow is a workflow automation product for B2B operati
 CORPUS = "Zentrova Flow is a workflow automation product for B2B operations teams. It connects to Slack and Google Sheets."
 
 
+# One headline per platform (Phase B fix 4 fails a headline two platforms share).
+HEADLINES = {"linkedin": "Close the month calmly", "instagram": "Where do approvals stall?",
+             "youtube": "Stop chasing month-end sign-offs"}
+
+
 def copy_reply(fact_ids_by_platform):
     """Writer copy that cites only the facts given per platform (p2b: none at all)."""
     copies = []
     for platform, fact_ids in fact_ids_by_platform.items():
-        copies.append({"platform": platform, "headline": "Close the month calmly",
+        copies.append({"platform": platform, "headline": HEADLINES.get(platform, "Close the month calmly"),
                        "hook": "Still chasing approvals by email?",
                        "body": ["Month-end approvals stall in long email chains.", "Give your team one clear path."],
                        "description": "A calmer close for finance teams.", "hashtags": ["#Finance"],

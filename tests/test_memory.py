@@ -22,7 +22,7 @@ from campaignforge.memory.short_term import ConversationMemory, SessionError, Su
 from campaignforge.orchestrator import CampaignError, run_campaign
 from campaignforge.rag.facts import BrandRules
 from campaignforge.rag.ingest import load_folder
-from campaignforge.rag.pipeline import SAFE_HEADLINE, BrandGrounder
+from campaignforge.rag.pipeline import SAFE_HEADLINE, SAFE_HEADLINES, BrandGrounder
 from campaignforge.rag.sample_docs import write_samples
 from campaignforge.rag.store import HybridIndex
 from campaignforge.tools.publisher import PublishQueue
@@ -249,7 +249,7 @@ def test_banned_words_block_copy_facts_hashtags_and_defaults(tmp_path, brand, me
                          for b in result.blueprint.creative_briefs).casefold()
     for word in ("handoffs", "team", "slack", "#operations"):
         assert word not in published.replace("teams", ""), word
-    assert all(b.headline != SAFE_HEADLINE for b in result.blueprint.creative_briefs)
+    assert all(b.headline not in {SAFE_HEADLINE, *SAFE_HEADLINES.values()} for b in result.blueprint.creative_briefs)
     reasons = [e.reason for e in result.grounding.excluded]
     assert any("banned word" in r for r in reasons)
 

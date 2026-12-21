@@ -151,7 +151,7 @@ def job_view(job: Job) -> dict[str, Any]:
         "current_agent": current_agent(job), "error": error, "incomplete": job.incomplete,
         "events": [], "errors": [], "warnings": [], "notices": list(job.notes),
         "revision_round": 0, "max_rounds": None, "platforms": [], "kit_ready": False,
-        "research_notes": "", "schedule": [], "queued_posts": 0,
+        "research_notes": "", "research_gaps": [], "schedule": [], "queued_posts": 0,
     }
     if s is None:
         return view
@@ -160,6 +160,7 @@ def job_view(job: Job) -> dict[str, Any]:
         events=[_event(e) for e in s.events], errors=list(s.errors), notices=notices,
         warnings=[w for w in dict.fromkeys(s.warnings) if w not in notices],
         research_notes=s.research_notes, schedule=schedule_rows(s.schedule_csv),
+        research_gaps=[{"topic": t, "reason": r} for t, r in s.research_gaps.items()],
         queued_posts=len(s.queued_post_ids),
         revision_round=s.revision_round, max_rounds=s.config.max_revision_rounds,
         kit_ready=status in ("done", "partial") and s.kit_zip is not None and Path(s.kit_zip).is_file())

@@ -19,7 +19,7 @@ from campaignforge.orchestrator import run_campaign
 from campaignforge.rag.cited_copy import CitedLine, CopyChecker, document_terms, product_names
 from campaignforge.rag.facts import FACTS, blocked_names, doc_kind, extract_facts
 from campaignforge.rag.ingest import load_folder
-from campaignforge.rag.pipeline import (SAFE_BODY, SAFE_HEADLINE, WRITER_SYSTEM, WRITER_SYSTEM_CITED,
+from campaignforge.rag.pipeline import (SAFE_BODY, SAFE_HEADLINE, SAFE_HEADLINES, WRITER_SYSTEM, WRITER_SYSTEM_CITED,
                                         BrandGrounder, end_sentence)
 from campaignforge.rag.sample_corpus import write_corpus
 from campaignforge.rag.sample_docs import write_samples
@@ -208,7 +208,10 @@ def test_switching_between_strict_and_cited_mode(tmp_path, brand):
     assert "approved_words" in strict_model.payloads[0] and "ordinary_words" not in strict_model.payloads[0]
     headlines = {m: {b.headline for b in r.blueprint.creative_briefs} for m, r in
                  (("cited", cited), ("strict", strict))}
-    assert headlines == {"cited": {"Lead with clearer decisions"}, "strict": {SAFE_HEADLINE}}
+    # strict mode rejects the headline everywhere; each platform gets its own template (Phase B fix 4)
+    platforms = {b.platform.value for b in strict.blueprint.creative_briefs}
+    assert headlines == {"cited": {"Lead with clearer decisions"}, "strict": {SAFE_HEADLINES[p] for p in platforms}}
+    assert len(headlines["strict"]) == len(platforms)
     assert "Clarity beats guesswork." in cited.blueprint.creative_briefs[0].primary_text
     assert any(e["text"] == "Lead with clearer decisions" for e in strict_report["excluded_unverified"])
     # strict mode keeps its exact report shape; only cited mode adds its keys

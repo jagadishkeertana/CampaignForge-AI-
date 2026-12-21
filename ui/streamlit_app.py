@@ -171,9 +171,11 @@ if job["platforms"]:
                     if p["rubric"]:
                         st.json(p["rubric"])
 
-if job["research_notes"]:
+if job["research_notes"] or job.get("research_gaps"):
     with st.expander("Market research (web results, unverified; never used as product claims)"):
         st.markdown(job["research_notes"].replace("$", "\\$"))
+        for gap in job.get("research_gaps", []):   # why a section is empty
+            st.warning(f"{gap['topic']} is empty: {gap['reason']}.")
 
 if job["schedule"]:
     rows = job["schedule"]

@@ -29,11 +29,17 @@ HALLUCINATED = {
 }
 
 
+# One headline per platform, as the writer guidance asks (Phase B fix 4: the critic now fails a
+# headline that two platforms of one campaign share; before, this fake gave all three the same one).
+HEADLINES = {"linkedin": "Rethink your team handoffs", "instagram": "Where does work get stuck?",
+             "youtube": "Stop chasing updates by hand"}
+
+
 def writer_reply(fact_ids, **override):
     copies = []
     for platform in ("linkedin", "instagram", "youtube"):
         copy = {
-            "platform": platform, "headline": "Rethink your team handoffs",
+            "platform": platform, "headline": HEADLINES[platform],
             "hook": "Still chasing updates by hand?",
             "body": ["Are manual handoffs slowing your team down?", "See how your week could look."],
             "description": "Explore a calmer way to run operations.",

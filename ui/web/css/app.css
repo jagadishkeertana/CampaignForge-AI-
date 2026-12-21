@@ -56,6 +56,7 @@ a:hover { text-decoration-color: var(--color-accent-2); }
 .note { max-width: none; padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-input); background: var(--color-paper-2); }
 .note + .note { margin-top: var(--space-xs); }
 .note--error { border-color: var(--color-error); background: var(--color-cotton); }
+.gap { margin: 0; padding: var(--space-sm) var(--space-md); border-left: 3px solid var(--color-rule); background: var(--color-paper-2); }
 .note strong { font-weight: 600; }
 summary { width: fit-content; padding-block: var(--space-2xs); font-size: var(--text-sm); cursor: pointer; }
 .empty { display: grid; justify-items: start; gap: var(--space-sm); padding: var(--space-2xl) var(--space-xl); border: 1px dashed var(--color-rule-2); border-radius: var(--radius-card); }

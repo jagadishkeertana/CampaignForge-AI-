@@ -20,10 +20,19 @@ import re
 
 STRICTNESS = "Be strict: a 2 must be earned; most competent but ordinary copy deserves 1s."
 
+# Phase B fix 1: every example of a 2 passes the cited-copy checker as an uncited CTA (no number,
+# price, trial, product name or claim word) and scores cta_level 2. The v3 anchor's "Book a
+# 15-minute workflow demo" was suggested by the critic 87 times and the writer could never use it
+# (uncited lines may not hold numbers), so every CTA stayed "Book a demo".
+CTA_SPECIFIC_EXAMPLES = ("Book a workflow demo", "See the approval workflow", "Book a demo for your ops team")
+
 CTA_ANCHOR = """cta_strength
-  2 = one specific action AND a specific value or next step: what happens and what the reader
-      gets ("Book a 15-minute workflow demo", "Get the approval checklist", "Start the 14-day
-      free trial" when the trial is a cited fact).
+  2 = one specific action AND a concrete object or next step the reader recognises from the
+      copy (""" + ", ".join(f'"{x}"' for x in CTA_SPECIFIC_EXAMPLES) + """). A specific
+      version of the brand's preferred call to action counts ("Book a workflow demo" for "Book a
+      demo"). A specific CTA adds no number, duration, price, discount, trial, product name or
+      claim word, and offers nothing the documents do not mention (no invented checklist, guide
+      or trial).
   1 = a clear but generic action with no specific object or value ("Learn more", "Book a demo",
       "Get started", "Sign up", "Contact us").
   0 = no CTA, "Click here" or another non-action, several competing CTAs, or a CTA that

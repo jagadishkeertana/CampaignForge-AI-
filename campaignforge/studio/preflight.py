@@ -248,6 +248,25 @@ christmas easter holiday holidays black friday cyber week weekend today tomorrow
 _TOKEN = re.compile(r"[A-Za-z][\w'’-]*|[.,;:!?]|[^\x00-\x7f\s’]+")
 
 
+# Phase B fix 5: words that describe the CAMPAIGN (goal, size, length, platform emphasis), never
+# a product capability. v3: "awareness push" (mp-7day; the critic gave the whole request as the
+# "feature"), "YouTube-first" (mp-youtube-heavy, 6 runs) and "LinkedIn-only" (tb-linkedin-finance,
+# 7 runs) were reported as requested features missing from the brand documents. The last two also
+# come from find_requested_features: a hyphenated platform word looks like a capitalised name.
+CAMPAIGN_WORDS = frozenset("""awareness push program programme always on lead gen generation demand
+first only heavy led focused centric quick small tiny big test pilot budget day days week weeks
+month months quarter year daily weekly monthly engagement reach traffic signups sign ups
+consideration retargeting organic paid sponsored""".split())
+_KEY_DURATION = re.compile(r"\b\d+\s*(?:-\s*)?(?:day|week|month|year)s?\b", re.IGNORECASE)
+
+
+def campaign_words_only(key_term: str) -> bool:
+    """True when a key term names only the campaign ("awareness push", "LinkedIn-only", "7-day
+    program"), not a product feature: every word is a campaign, platform, audience or date word."""
+    words = re.findall(r"[^\W_]+", _KEY_DURATION.sub(" ", key_term).casefold())
+    return all(w in GENERIC_WORDS or w in CAMPAIGN_WORDS or w in _STOP for w in words)
+
+
 def _clean(token: str) -> str:
     return re.sub(r"['’]s$", "", token)
 
@@ -264,8 +283,8 @@ def find_requested_features(request: str) -> list[tuple[str, str]]:
     found: dict[str, str] = {}
 
     def add(feature_words: list[str], key_words: list[str]) -> None:
-        if not key_words or _generic(key_words):
-            return
+        if not key_words or _generic(key_words) or campaign_words_only(" ".join(key_words)):
+            return   # campaign_words_only: "YouTube-first", "LinkedIn-only" (Phase B fix 5)
         key = " ".join(key_words).casefold().replace("-", " ")
         if not any(key == k or key in k.split() for k in found.values()):
             found[" ".join(feature_words)] = key

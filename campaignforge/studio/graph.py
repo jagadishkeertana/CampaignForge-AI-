@@ -43,8 +43,9 @@ from pydantic import ValidationError
 from campaignforge.llm.base import LLMPermanentError, LLMTransientError, LLMValidationError
 from campaignforge.memory.long_term import BrandMemory, MemoryError_
 from campaignforge.memory.rules import BrandRule
-from campaignforge.orchestrator import (CampaignError, build_registry, stage_banners, stage_blueprint,
-                                        stage_deck, stage_queue, stage_research, stage_schedule)
+from campaignforge.orchestrator import (GAP_WARNING, RESEARCH_TOPICS, CampaignError, build_registry, stage_banners,
+                                        stage_blueprint, stage_deck, stage_queue, stage_research,
+                                        stage_schedule)
 from campaignforge.rag.errors import RagError
 from campaignforge.rag.pipeline import BrandGrounder, Grounding
 from campaignforge.rag.store import HybridIndex
@@ -386,6 +387,12 @@ class Studio:
             c = state.critiques.get(p)
             if c is not None and c.fixes:
                 context.append(f"Reviewer fixes for {p.value} (score {c.score:g}/10): " + " | ".join(c.fixes))
+        if r > 0:   # Phase B fix 4: a rewrite must not reuse a headline another platform keeps
+            kept = [f"{b.platform.value}: {b.headline!r}" for b in blueprint.creative_briefs
+                    if b.platform not in targets and b.headline.strip()]
+            if kept:
+                context.append("Headlines already used on the other platforms (write a different headline "
+                               "for each platform you rewrite): " + "; ".join(kept))
         mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
         unsupported = self._unsupported_features(state)
         saved = (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
@@ -432,10 +439,18 @@ class Studio:
         cfg = state.config
         if not cfg.do_research:
             return {"research_done": True, "_status": "skipped", "_message": "research off"}
+        gaps: dict[str, str] = {}
         notes, warnings = stage_research(self.deps.client, state.blueprint, cfg.request,
-                                         self.deps.searcher, True, self._grounding)
+                                         self.deps.searcher, True, self._grounding, gaps=gaps)
+        # Phase B fix 3: every empty section gets a visible reason; a warning is added unless one
+        # already names the topic (no results) or the competitors that were left out.
+        for topic, reason in gaps.items():
+            said = any(topic in w or (topic == RESEARCH_TOPICS[0] and "competitor finding" in w)
+                       or w.startswith(("Research unavailable", "Research stopped")) for w in warnings)
+            if not said:
+                warnings.append(GAP_WARNING.format(topic=topic, reason=reason))
         return {"research_notes": notes, "research_done": True, "warnings": warnings,
-                "_message": f"{len(notes.splitlines())} lines of notes"}
+                "research_gaps": gaps, "_message": f"{len(notes.splitlines())} lines of notes"}
 
     def designer(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         r, blueprint = state.revision_round, state.blueprint
@@ -514,6 +529,7 @@ class Studio:
             warnings += [f"round {r}: {n}" for n in notes]
         revise = [p for p, c in found.items() if not c.passed and c.error is None]
         warnings += [f"critic could not score {p.value}: {c.error}" for p, c in found.items() if c.error]
+        warnings += [f"round {r}: {note}" for c in found.values() for note in c.dropped_fixes]
         updates.update(critiques={**state.critiques, **found}, critique_history=list(found.values()),
                        revise_targets=revise, qa_round=r, warnings=warnings)
         updates["_message"] = "; ".join(

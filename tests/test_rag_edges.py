@@ -4,7 +4,7 @@ import pytest
 
 from campaignforge.rag.facts import blocked_names, doc_kind, extract_facts, parse_brand_rules
 from campaignforge.rag.ingest import Chunk, chunk_page, split_sentences
-from campaignforge.rag.pipeline import SAFE_BODY, SAFE_CTA, SAFE_DESCRIPTION, SAFE_HEADLINE, SAFE_HOOK
+from campaignforge.rag.pipeline import SAFE_BODY, SAFE_CTA, SAFE_DESCRIPTION, SAFE_HEADLINE, SAFE_HEADLINES, SAFE_HOOK
 from campaignforge.rag.screen import screen
 from campaignforge.rag.store import HybridIndex
 
@@ -141,7 +141,7 @@ def test_screen_allows_questions_and_calls_to_action(text):
     assert screen(text, NAMES) is None
 
 
-@pytest.mark.parametrize("text", [SAFE_HEADLINE, SAFE_BODY, SAFE_HOOK, SAFE_DESCRIPTION, SAFE_CTA])
+@pytest.mark.parametrize("text", [SAFE_HEADLINE, *SAFE_HEADLINES.values(), SAFE_BODY, SAFE_HOOK, SAFE_DESCRIPTION, SAFE_CTA])
 def test_fallback_copy_passes_the_screen(text):
     assert screen(text, NAMES) is None
 
