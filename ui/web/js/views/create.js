@@ -1,9 +1,10 @@
-import { announce, h } from '../dom.js';
+import { announce, arrive, h } from '../dom.js';
 import { createCampaign, getHealth, recent, remember } from '../api.js';
+import { MAX_CHARS, checkBudget, checkDays, checkRequest, lengthOf } from '../checks.js';
 import { fieldError } from '../format.js';
 
 const EXAMPLE = 'Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube';
-const MAX_CHARS = 2000;
+const PAUSE_MS = 600;      // how long typing must stop before a field is checked
 const PLATFORMS = [
   ['LinkedIn', 'Post and a 1200×628 banner'],
   ['Instagram', 'Carousel, caption and a 1080×1080 banner'],
@@ -34,21 +35,13 @@ export function createView() {
   };
   const helps = Object.fromEntries(Object.keys(fields).map((name) => [name, h('p', { class: 'help', id: `${name}-help` })]));
 
-  // Same limits as the API's preflight; the API still has the last word on every field.
+  const apiSaid = {};      // what the API refused, kept on the field until its value changes
   const checks = {
-    request() {
-      const text = draft.request.trim();
-      if (!text) return 'Write a brief first.';
-      if (text.length > MAX_CHARS) return `The brief is ${text.length} characters. Shorten it to ${MAX_CHARS}.`;
-      return (text.match(/\p{L}+/gu) ?? []).length < 3 ? 'Use at least three words to describe the campaign.' : '';
-    },
-    budget: () => '',   // the API owns the money format ("$4,000", "1250.50")
-    days() {
-      if (fields.days.validity.badInput) return 'Write the number of days as digits, such as 14.';
-      const n = Number(draft.days);
-      return draft.days && (!Number.isInteger(n) || n < 1 || n > 90) ? 'Use a whole number from 1 to 90.' : '';
-    },
+    request: () => checkRequest(draft.request),
+    budget: () => checkBudget(draft.budget),
+    days: () => checkDays(draft.days, fields.days.validity.badInput),
   };
+  const errorIn = (name) => (apiSaid[name]?.value === fields[name].value ? apiSaid[name].message : checks[name]());
   function show(name, error) {
     helps[name].textContent = error || HINT[name];
     helps[name].classList.toggle('help--error', Boolean(error));
@@ -56,10 +49,11 @@ export function createView() {
     return !error;
   }
 
+  const shown = new Map();
   function summarise() {
     const budget = draft.budget.trim();
     const open = 'From your brief, or chosen by the planner';
-    counter.textContent = `${draft.request.trim().length} / ${MAX_CHARS}`;
+    counter.textContent = `${lengthOf(draft.request.trim())} / ${MAX_CHARS}`;
     const rows = [
       ['Platforms', draft.platforms.length ? draft.platforms.join(', ') : 'Taken from your brief'],
       ['Budget', budget ? `${/^\d/.test(budget) ? '$' : ''}${budget}` : open],
@@ -67,20 +61,37 @@ export function createView() {
       ['Revisions', draft.max_rounds === '0' ? 'None, first draft only' : `Up to ${draft.max_rounds}`],
       ['Web research', draft.research ? 'On' : 'Off'],
     ];
-    plan.replaceChildren(...rows.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+    for (const [name, value] of rows) {
+      if (!shown.has(name)) {
+        shown.set(name, h('dd', {}, value));
+        plan.append(h('div', {}, h('dt', {}, name), shown.get(name)));
+      } else if (shown.get(name).textContent !== value) {      // only the value that changed moves
+        shown.get(name).textContent = value;
+        arrive(shown.get(name), { lift: 4 });
+      }
+    }
   }
 
   const touched = new Set();
+  const waiting = {};
+  const check = (name) => { clearTimeout(waiting[name]); touched.add(name); return show(name, errorIn(name)); };
   for (const [name, field] of Object.entries(fields)) {
-    field.addEventListener('input', () => { draft[name] = field.value; if (touched.has(name)) show(name, checks[name]()); summarise(); });
-    field.addEventListener('blur', () => { if (field.value || field.validity.badInput) { touched.add(name); show(name, checks[name]()); } });
+    const filled = () => Boolean(field.value) || field.validity.badInput;
+    field.addEventListener('input', () => {
+      draft[name] = field.value;
+      clearTimeout(waiting[name]);
+      if (touched.has(name)) show(name, errorIn(name));
+      else if (filled()) waiting[name] = setTimeout(() => { if (!check(name)) announce(helps[name].textContent); }, PAUSE_MS);
+      summarise();
+    });
+    field.addEventListener('blur', () => { if (filled()) check(name); });
     show(name, '');
   }
 
   const example = h('button', { class: 'link', type: 'button', onclick: () => {
     fields.request.value = EXAMPLE;
     draft.request = EXAMPLE;
-    show('request', '');
+    check('request');
     summarise();
     fields.request.focus();
   } }, 'Use an example brief');
@@ -120,7 +131,7 @@ export function createView() {
     event.preventDefault();
     if (submit.disabled) return;
     message.replaceChildren();
-    const bad = Object.keys(fields).filter((name) => { touched.add(name); return !show(name, checks[name]()); });
+    const bad = Object.keys(fields).filter((name) => !check(name));
     if (bad.length) { fields[bad[0]].focus(); return; }
     const payload = { request: draft.request.trim(), max_rounds: Number(draft.max_rounds), research: draft.research };
     if (draft.budget.trim()) payload.budget = draft.budget.trim();
@@ -137,7 +148,7 @@ export function createView() {
       if (form.isConnected) location.hash = `#/c/${made.id}/overview`;
     } catch (error) {
       const name = error.status === 422 ? Object.keys(fields).find((f) => new RegExp(`^(the |--)?${f}\\b`, 'i').test(error.message)) : null;
-      if (name) { show(name, fieldError(error.message)); fields[name].focus(); }
+      if (name) { apiSaid[name] = { value: fields[name].value, message: fieldError(error.message) }; check(name); fields[name].focus(); }
       else message.replaceChildren(h('p', { class: 'note note--error' }, fieldError(error.message)));
     } finally {
       submit.disabled = false;

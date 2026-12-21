@@ -25,7 +25,7 @@ export function campaignView(c, { tab, sub }) {
         h('p', { class: 'campaign-head__meta' }, h('span', { class: `state state--${c.status}` }, STATUS[c.status] ?? c.status),
           h('span', { id: 'clock', class: 'muted' }, clock(c)))),
       c.kit_ready ? h('a', { class: 'btn', id: 'kit', href: kitUrl(c.id), download: '' }, 'Download kit') : null),
-    h('nav', { class: 'tabs', 'aria-label': 'Campaign' }, TABS.map(([k, label]) => h('a', {
+    h('nav', { class: 'tabs', 'aria-label': 'Campaign', 'data-scroll': 'tabs' }, TABS.map(([k, label]) => h('a', {
       id: `tab-${k}`, href: `#/c/${c.id}/${k}`, 'aria-current': k === key ? 'page' : null }, label))),
     h('div', { class: 'tab-body' }, view(c, sub)));
 }

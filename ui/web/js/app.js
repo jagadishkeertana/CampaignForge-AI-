@@ -28,7 +28,8 @@ function route() {
     if (a.dataset.nav === now.page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   if (now.page === 'campaign' && current?.id === now.id && current.data) {   // only the tab changed
-    redraw(main, campaignView(current.data, now));
+    // The link that opened this tab is gone: carry on from the tab itself, not from the top of the page.
+    if (redraw(main, campaignView(current.data, now))) document.querySelector('.tabs [aria-current]')?.focus();
     return;
   }
   visit += 1;

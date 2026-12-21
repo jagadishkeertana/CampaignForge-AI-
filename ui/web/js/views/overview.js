@@ -41,7 +41,12 @@ function problems(c) {
   return out;
 }
 
+const stepsSeen = new Map();         // campaign id -> Map(agent -> state), so only a real change moves
+
 function progress(c) {
+  const before = stepsSeen.get(c.id);
+  const now = new Map();
+  stepsSeen.set(c.id, now);
   const WORD = { done: 'Done', failed: 'Failed', skipped: 'Skipped', started: 'Started' };
   // In a revision the director starts a new round: only what happened since then counts as done.
   const round = c.revision_round ? c.events.slice(c.events.findLastIndex((e) => e.agent === 'director')) : c.events;
@@ -58,7 +63,9 @@ function progress(c) {
       if (working) [state, word] = ['working', 'Working now'];
       else if (event) [state, word] = [event.status, WORD[event.status] ?? event.status];
       else if (i < furthest) [state, word] = ['skipped', 'Not used'];
-      return h('li', { class: `step step--${state}`, 'aria-current': working ? 'step' : null },
+      now.set(key, state);
+      const moved = before && before.get(key) !== state ? ' is-changing' : '';
+      return h('li', { class: `step step--${state}${moved}`, 'aria-current': working ? 'step' : null },
         h('span', { class: 'step__state' }, word), h('span', { class: 'step__name' }, name),
         h('span', { class: 'step__note' }, event && !working ? event.message : job));
     })),
@@ -68,13 +75,14 @@ function progress(c) {
 function figures(c) {
   const s = scheduleSummary(c.schedule);
   const rows = [
-    ['Budget', s.total ? money(s.total) : 'Not planned'],
-    ['Length', s.days.length ? count(s.days.length, 'day') : 'Not planned'],
-    ['Posts queued', String(c.queued_posts)],
-    ['Verified facts used', String(factsUsed(c.platforms).length)],
-    ['Revision rounds used', c.max_rounds === null ? String(c.revision_round) : `${c.revision_round} of ${c.max_rounds}`],
+    ['Budget', s.total ? money(s.total) : 'Not planned', 'schedule', 'Schedule'],
+    ['Length', s.days.length ? count(s.days.length, 'day') : 'Not planned', 'schedule', 'Schedule'],
+    ['Posts queued', String(c.queued_posts), 'schedule', 'Schedule'],
+    ['Verified facts used', String(factsUsed(c.platforms).length), 'review', 'Review'],
+    ['Revision rounds used', c.max_rounds === null ? String(c.revision_round) : `${c.revision_round} of ${c.max_rounds}`, 'log', 'Run log'],
   ];
-  return h('dl', { class: 'figures' }, rows.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
+  return h('dl', { class: 'figures' }, rows.map(([k, v, tab, name]) => h('div', {}, h('dt', {}, k),
+    h('dd', {}, h('a', { href: `#/c/${c.id}/${tab}`, 'aria-label': `${v}, ${k}. Open ${name}` }, v)))));
 }
 
 export function verdictLine(p) {
@@ -104,13 +112,14 @@ function evidence(c) {
     : h('p', { class: 'muted' }, none));
 }
 
-function approval(c) {
+export function approval(c) {
   if (!c.queued_posts) {
     return h('section', { class: 'block' }, h('h2', {}, 'Approval'), h('p', {}, 'No posts were queued, so there is nothing to approve.'));
   }
   const command = `python -m campaignforge.review --output-dir "${c.output_dir}"`;
+  const shown = h('code', { class: 'command' }, command);
   return h('section', { class: 'block' }, h('h2', {}, 'Approval'),
     h('p', {}, `${count(c.queued_posts, 'post')} ${c.queued_posts === 1 ? 'waits' : 'wait'} for approval. Nothing has been published.`),
     h('p', { class: 'muted' }, 'Approve in a terminal on the machine that runs the API:'),
-    h('code', { class: 'command' }, command), copyButton('Copy command', command));
+    shown, copyButton('Copy command', command, { id: 'copy-command', shown }));
 }

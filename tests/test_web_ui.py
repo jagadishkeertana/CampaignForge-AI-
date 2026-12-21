@@ -165,3 +165,110 @@ def test_messages_and_schedule_totals(tmp_path):
     assert [p["posts"] for p in out["s"]["platforms"]] == [1, 1]
     assert out["both"].endswith("You can set them when you create a campaign.") and out["field"].startswith("Budget must")
     assert "quota is used up" in out["quota"]
+
+
+# ---------- lists, filters and form checks -------------------------------------------------
+def platform_result(score, **more):
+    """One platform as job_view reports it. Score 0 with an empty rubric is a critic that never answered."""
+    return {"score": score, "rubric": {"brand_tone": 1} if score else {}, "hard_failures": [], "passed": bool(score),
+            "needs_review": not score, **more}
+
+
+@needs_node
+def test_a_campaign_is_ranked_by_its_lowest_real_score(tmp_path):
+    silent, waiting = platform_result(0), platform_result(None)
+    real_zero = platform_result(0, hard_failures=["dims"])
+    cases = [[platform_result(9), platform_result(8)], [platform_result(9), silent, platform_result(7)], [silent, silent],
+             [platform_result(9), real_zero], [], [platform_result(9), waiting]]
+    out = run_js(tmp_path, "evidence.js", """
+      out = { done: data.map((p) => m.campaignScore(p)), running: m.campaignScore(data[5], true), none: m.campaignScore([data[5][1]], true) };""", cases)
+    assert [(c["lowest"], c["scoring"]) for c in out["done"]] == [
+        (8, "all"), (7, "partly"), (None, "none"), (0, "all"), (None, "pending"), (9, "partly")]
+    assert (out["running"]["lowest"], out["running"]["scoring"]) == (9, "all")  # still being scored is not "not scored"
+    assert out["none"] == {"lowest": None, "scoring": "pending"}
+
+
+ENTRIES = [{"id": i, "created": f"2026-12-{day}T10:00:00+00:00", "text": text, "status": status, "scoring": scoring, "lowest": lowest}
+           for i, day, text, status, scoring, lowest in (
+               ("nine", 10, "Launch Flow\nStop manual work", "done", "all", 9), ("zero", 11, "Launch Café", "done", "all", 0),
+               ("none", 12, "Launch Flow\nWhere do approvals get stuck?", "done", "none", None),
+               ("partly", 13, "Launch Flow", "partial", "partly", 7), ("queued", 14, "Launch Flow", "queued", "pending", None),
+               ("gone", 15, "Old brief", None, "pending", None))]
+
+
+@needs_node
+@pytest.mark.parametrize("view, ids", [
+    ({}, ["gone", "queued", "partly", "none", "zero", "nine"]),
+    ({"sort": "oldest"}, ["nine", "zero", "none", "partly", "queued", "gone"]),
+    ({"sort": "lowest"}, ["zero", "partly", "nine", "gone", "queued", "none"]),  # a real 0 first, no score last
+    ({"status": "unscored"}, ["partly", "none"]),
+    ({"status": "done"}, ["none", "zero", "nine"]),
+    ({"status": "running"}, ["queued"]),
+    ({"query": "  STUCK approvals "}, ["none"]),
+    ({"query": "cafe"}, ["zero"]),
+    ({"query": "flow", "status": "failed"}, []),
+])
+def test_search_status_and_sort(tmp_path, view, ids):
+    body = "const copy = JSON.stringify(data.entries); out = { ids: m.arrange(data.entries, { ...m.DEFAULT_VIEW, ...data.view }).map((e) => e.id), same: copy === JSON.stringify(data.entries) };"
+    assert run_js(tmp_path, "listing.js", body, {"entries": ENTRIES, "view": view}) == {"ids": ids, "same": True}
+
+
+@needs_node
+def test_the_score_sort_says_what_it_sorts_by(tmp_path):
+    out = run_js(tmp_path, "listing.js", "out = [Object.fromEntries(m.SORTS), Object.fromEntries(m.STATUS_FILTERS)];")
+    assert out[0]["lowest"] == "Lowest platform score" and out[1]["unscored"] == "Not scored"
+
+
+@needs_node
+def test_a_hidden_or_moved_line_gets_a_sensible_selection(tmp_path):
+    lines = [{"id": "line-0", "text": "a"}, {"id": "line-1", "text": "b"}, {"id": "line-2", "text": "c"}]
+    cases = [[lines, None], [lines, lines[1]], [lines[1:], lines[0]], [[], lines[0]], [lines, {"id": "line-0", "text": "c"}],
+             [lines, {"id": "line-1", "text": "rewritten"}]]
+    out = run_js(tmp_path, "listing.js", "out = data.map(([v, c]) => m.keepSelection(v, c)?.id ?? null);", cases)
+    assert out == ["line-0", "line-1", "line-1", None, "line-2", "line-1"]
+
+
+@needs_node
+def test_shared_wording_is_marked_in_the_copy_line_too(tmp_path):
+    quotes = ["The free trial lasts 14 days.", "The Team plan costs 49 US dollars per user per month."]
+    cases = [["Try it: the free trial lasts 14 days, then 49 US dollars per user.", quotes], ["Book a demo", quotes], ["", quotes],
+             ["trial lasts The Team", ["The free trial lasts", "The Team plan"]]]
+    out = run_js(tmp_path, "evidence.js", "out = data.map(([l, q]) => m.markLine(l, q));", cases)
+    assert ["".join(p["text"] for p in parts) for parts in out] == [line for line, _ in cases]  # the copy never changes
+    assert [p["text"] for p in out[0] if p["match"]] == ["the free trial lasts 14 days", "49 US dollars per user"]
+    assert not any(p["match"] for p in out[1])
+
+
+@needs_node
+def test_the_form_never_refuses_what_the_api_accepts(tmp_path):
+    from campaignforge.studio.preflight import (MAX_DAYS, MAX_REQUEST_CHARS, MIN_DAYS, PreflightError, check_options,
+                                                check_request, parse_budget)
+
+    def accepted(check, *values):
+        try:
+            check(*values)
+        except PreflightError:
+            return False
+        return True
+
+    budgets = ["4000", "$4,000", " 1250.50 ", "1e3", "1_000", "٤٠٠", "4k", "4000 USD", "four thousand", "$", "nan", "0", "-5", "12.505", ""]
+    days = [str(d) for d in (MIN_DAYS - 1, MIN_DAYS, 14, MAX_DAYS, MAX_DAYS + 1)]
+    briefs = ["", "  ", "one two", "Launch a campaign", "Lancez une campagne", "x" * 10, "ab cd ef " * 223,
+              ("ab cd ef " * 300)[:MAX_REQUEST_CHARS], ("ab cd ef " * 300)[:MAX_REQUEST_CHARS - 1] + "gh", "ab cd ef " + "\U0001F680" * 1500]
+    out = run_js(tmp_path, "checks.js", """
+      out = { budgets: data.budgets.map(m.checkBudget), days: data.days.map((d) => m.checkDays(d)), briefs: data.briefs.map(m.checkRequest), bad: m.checkDays('', true) };""",
+                 {"budgets": budgets, "days": days, "briefs": briefs})
+    for text, error in zip(budgets, out["budgets"]):
+        assert not (error and text.strip() and accepted(parse_budget, text)), text
+    assert [b for b, e in zip(budgets, out["budgets"]) if e] == ["4k", "4000 USD", "four thousand", "$", "nan"]
+    assert [not e for e in out["days"]] == [accepted(check_options, None, int(d)) for d in days]
+    assert [not e for e in out["briefs"]] == [accepted(check_request, b) for b in briefs]
+    assert out["bad"]
+
+
+def test_scripted_motion_is_off_when_reduced_motion_is_set():
+    """CSS motion is switched off once in base.css; every scripted animation must ask first."""
+    assert "prefers-reduced-motion: reduce" in (WEB / "css" / "base.css").read_text("utf-8")
+    for file in (WEB / "js").rglob("*.js"):
+        code = file.read_text("utf-8")
+        assert code.count(".animate(") == 0 or "reducedMotion()" in code, file.name

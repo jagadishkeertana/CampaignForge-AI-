@@ -1,59 +1,150 @@
-import { emptyState, h } from '../dom.js';
+import { arrive, emptyState, h, reducedMotion } from '../dom.js';
 import { bannerUrl, forget, getCampaign, recent } from '../api.js';
 import { STATUS, agentName, count, isRunning, money, scheduleSummary, when } from '../format.js';
-import { verdict } from '../evidence.js';
+import { campaignScore, verdict } from '../evidence.js';
+import { DEFAULT_VIEW, SORTS, STATUS_FILTERS, arrange, isFiltered } from '../listing.js';
+
+const POLL_MS = 2000;                   // as often as a campaign's own page
+const view = { ...DEFAULT_VIEW };       // kept while the page is open, so coming back finds the same list
 
 export function homeView() {
-  const list = recent();
-  if (!list.length) return h('div', {}, h('div', { class: 'page-head' }, h('h1', {}, 'Campaigns')), firstRun());
-  return h('div', {},
+  const saved = recent();
+  if (!saved.length) return h('div', {}, h('div', { class: 'page-head' }, h('h1', {}, 'Campaigns')), firstRun());
+
+  const list = h('ul', { class: 'campaigns' });
+  const result = h('p', { class: 'results muted', role: 'status' });
+  const nothing = h('div', { class: 'empty', hidden: true }, h('h2', {}, 'No campaigns match'),
+    h('p', {}, 'Nothing here fits this search and status together.'),
+    h('button', { class: 'btn', type: 'button', onclick: () => {
+      Object.assign(view, { query: '', status: 'all' });
+      search.value = ''; status.value = 'all';
+      show(true);
+      search.focus();
+    } }, 'Clear filters'));
+  const search = h('input', { id: 'find', type: 'search', autocomplete: 'off', placeholder: 'Brief or headline', value: view.query,
+    oninput: () => { view.query = search.value; show(true); } });
+  const pick = (id, options, key) => {
+    const el = h('select', { id, onchange: () => { view[key] = el.value; show(true); } }, options.map(([v, label]) => h('option', { value: v }, label)));
+    el.value = view[key];
+    return el;
+  };
+  const status = pick('filter-status', STATUS_FILTERS, 'status');
+  const sort = pick('sort', SORTS, 'sort');
+  const tools = h('div', { class: 'tools', role: 'search', 'aria-label': 'Find campaigns' },
+    h('div', { class: 'tool tool--wide' }, h('label', { for: 'find' }, 'Search'), search),
+    h('div', { class: 'tool' }, h('label', { for: 'filter-status' }, 'Status'), status),
+    h('div', { class: 'tool' }, h('label', { for: 'sort' }, 'Sort by'), sort));
+
+  const entries = saved.map((s) => ({ id: s.id, created: s.created_at, text: s.request, status: null, scoring: 'pending', lowest: null, loading: true }));
+
+  /** Put the matching rows on the page in order. `moved`: the reader asked for it, so rows slide to their places. */
+  function show(moved = false) {
+    const loading = entries.filter((e) => e.loading).length;
+    // A run that is still loading has no status yet: keep its row until it can be judged.
+    const visible = arrange(entries, view);
+    const unknown = view.status === 'all' ? [] : arrange(entries.filter((e) => e.loading), { ...view, status: 'all' });
+    const rows = [...visible, ...unknown].map((e) => e.row);
+    const before = new Map([...list.children].map((el) => [el, el.getBoundingClientRect().top]));
+    if (rows.length !== list.children.length || rows.some((el, i) => el !== list.children[i])) {
+      const focused = list.contains(document.activeElement) ? document.activeElement : null;
+      list.replaceChildren(...rows);
+      // A run that has just finished leaves the Running filter: go on from the next row, not from the top of the page.
+      if (focused) (focused.isConnected ? focused : list.querySelector('a, button') ?? search).focus({ preventScroll: true });
+      if (moved && !reducedMotion()) {
+        for (const el of rows) {
+          const shift = before.has(el) ? before.get(el) - el.getBoundingClientRect().top : null;
+          if (shift === null) arrive(el, { ms: 220 });
+          else if (shift) el.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' });
+        }
+      }
+    }
+    nothing.hidden = rows.length > 0;
+    list.hidden = rows.length === 0;
+    const text = loading && view.status !== 'all' ? 'Loading…'
+      : isFiltered(view) ? `${visible.length} of ${count(entries.length, 'campaign')}` : count(entries.length, 'campaign');
+    if (result.textContent !== text) result.textContent = text;
+  }
+
+  const page = h('div', {},
     h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Campaigns'),
       h('p', { class: 'muted' }, 'Started or opened in this browser.')),
     h('a', { class: 'btn', href: '#/new' }, 'New campaign')),
-    h('ul', { class: 'campaigns' }, list.map(row)));
+    tools, result, list, nothing);
+
+  const remove = (entry) => {
+    forget(entry.id);
+    entries.splice(entries.indexOf(entry), 1);
+    if (!entries.length) { [tools, result, list, nothing].forEach((el) => el.remove()); page.append(firstRun()); return; }
+    show();
+    search.focus();
+  };
+  entries.forEach((entry, i) => { entry.row = row(saved[i], entry, show, () => remove(entry), () => page.isConnected); });
+  show();
+  return page;
 }
 
 const firstRun = () => emptyState('No campaigns in this browser yet',
   'Write one brief and get cited copy, banners and a budget schedule to check.',
   h('a', { class: 'btn', href: '#/new' }, 'Create your first campaign'));
 
-function row(saved) {
+/** One row. A running campaign is asked for again until it ends; its row is redrawn only when something changed. */
+function row(saved, entry, show, remove, onPage) {
   const item = h('li', { class: 'campaign', 'aria-busy': 'true' },
     h('div', { class: 'campaign__thumbs skeleton' }),
     h('div', { class: 'campaign__text' }, h('p', { class: 'campaign__title' }, saved.request), h('p', { class: 'muted' }, 'Loading…')));
-  getCampaign(saved.id)
-    .then((c) => item.replaceChildren(...full(c)), (e) => item.replaceChildren(...missing(saved, e, item)))
-    .finally(() => item.removeAttribute('aria-busy'));
+  let shown = '';
+  const fill = (...content) => {
+    const focused = item.contains(document.activeElement);
+    item.replaceChildren(...content);
+    if (focused) item.querySelector('a, button')?.focus({ preventScroll: true });
+  };
+  const again = (ms) => setTimeout(() => { if (onPage()) load(); }, ms);
+  const load = () => getCampaign(saved.id).then((c) => {
+    if (isRunning(c)) again(POLL_MS);
+    const json = JSON.stringify(c);
+    if (json === shown) return;
+    shown = json;
+    Object.assign(entry, { created: c.created_at, status: c.status, ...campaignScore(c.platforms, isRunning(c)),
+      text: [c.request, ...c.platforms.map((p) => p.headline)].join('\n') });
+    fill(...full(c, entry));
+  }, (e) => {
+    if (shown && e.status !== 404) { again(POLL_MS * 2); return; }      // keep the last answer and keep trying
+    Object.assign(entry, { status: null, scoring: 'pending', lowest: null });
+    fill(...missing(saved, e, remove));
+  }).finally(() => {
+    item.removeAttribute('aria-busy');
+    entry.loading = false;
+    show();
+  });
+  load();
   return item;
 }
 
-function full(c) {
+function full(c, { scoring, lowest }) {
   const banners = c.platforms.filter((p) => p.banner);
   const { total } = scheduleSummary(c.schedule);
   const facts = isRunning(c)
     ? [c.current_agent ? `${agentName(c.current_agent)} is working` : 'Starting']
     : [total ? money(total) : null, c.platforms.length ? `${count(c.queued_posts, 'post')} queued` : null].filter(Boolean);
+  if (scoring === 'partly') facts.push('Partly scored');
+  // Narrow screens hide the score column, so the value the list sorts by is written here instead.
+  const score = scoring === 'none' ? 'Not scored' : lowest === null ? null : `lowest score ${lowest}/10`;
   return [
     h('div', { class: 'campaign__thumbs' }, banners.length
       ? banners.map((p) => h('img', { src: bannerUrl(c.id, p.banner), alt: `${p.name} banner`, width: 64, height: 44, loading: 'lazy' }))
       : h('span', { class: 'muted' }, 'No banners')),
     h('div', { class: 'campaign__text' },
       h('a', { class: 'campaign__title', href: `#/c/${c.id}/overview` }, c.request),
-      h('p', { class: 'muted' }, [when(c.created_at), ...facts].join(', '))),
+      h('p', { class: 'muted' }, [when(c.created_at), ...facts].join(', '),
+        score ? h('span', { class: 'campaign__lowest' }, `, ${score}`) : null)),
     h('ul', { class: 'campaign__scores' }, c.platforms.filter((p) => p.score !== null).map((p) =>
       h('li', {}, h('span', { class: 'muted' }, p.name), h('span', {}, verdict(p).score ?? 'Not scored')))),
     h('span', { class: `state state--${c.status}` }, STATUS[c.status] ?? c.status),
   ];
 }
 
-function missing(saved, error, item) {
+function missing(saved, error, remove) {
   const gone = error.status === 404;
-  const remove = () => {
-    forget(saved.id);
-    const list = item.parentElement;
-    item.remove();
-    if (!list.children.length) list.replaceWith(firstRun());
-  };
   return [
     h('div', { class: 'campaign__thumbs' }, h('span', { class: 'muted' }, gone ? 'Not loaded' : 'No answer')),
     h('div', { class: 'campaign__text' }, h('p', { class: 'campaign__title' }, saved.request),

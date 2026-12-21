@@ -67,6 +67,24 @@ export function markShared(quote, line) {
   return parts;
 }
 
+/** The copy line split the same way, marking the wording it shares with any of its source quotes. */
+export function markLine(line, quotes) {
+  const marked = new Array(line.length).fill(false);
+  for (const quote of quotes) {
+    let at = 0;
+    for (const part of markShared(line, quote)) {
+      if (part.match) marked.fill(true, at, at + part.text.length);
+      at += part.text.length;
+    }
+  }
+  const parts = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (parts.length && parts.at(-1).match === marked[i]) parts.at(-1).text += line[i];
+    else parts.push({ text: line[i], match: marked[i] });
+  }
+  return parts;
+}
+
 /** Every distinct verbatim fact in the campaign, with the platforms that rest on it. */
 export function factsUsed(platforms) {
   const facts = new Map();
@@ -86,6 +104,18 @@ export function verdict(platform) {
   const score = `${platform.score}/10`;
   if (platform.passed) return { word: 'Passed', kind: 'ok', score };
   return { word: platform.needs_review ? 'Needs review' : 'Below the pass mark', kind: 'warn', score };
+}
+
+/** A campaign's scores as one value: the lowest real score, and how much of the campaign was scored.
+    'all' | 'partly' | 'none' | 'pending' (nothing to score yet). While a run is going, a platform the
+    critic has not reached is pending, not "not scored". */
+export function campaignScore(platforms, running = false) {
+  const judged = running ? platforms.filter((p) => p.score !== null) : platforms;
+  const real = judged.filter((p) => verdict(p).score !== null).map((p) => p.score);
+  const lowest = real.length ? Math.min(...real) : null;
+  if (!judged.length) return { lowest, scoring: 'pending' };
+  if (!real.length) return { lowest, scoring: 'none' };
+  return { lowest, scoring: real.length < judged.length ? 'partly' : 'all' };
 }
 
 /** Research notes ("## Heading", "- text (url)") as sections of { text, urls }. */
