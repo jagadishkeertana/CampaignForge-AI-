@@ -13,6 +13,9 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from campaignforge.campaign_terms import (MAX_BUDGET_USD, MAX_DAYS, days_notice,  # noqa: F401 (re-exported)
+                                          stated_budget, stated_days)
+
 SUPPORTED_NAMES = "LinkedIn, Instagram, YouTube"
 _SUPPORTED = re.compile(r"\b(?:linked\s?in|instagram|insta|you\s?tube)\b", re.IGNORECASE)
 # Social platforms the kit cannot make assets for. "Threads" and "X" are left out on purpose:
@@ -21,12 +24,7 @@ _UNSUPPORTED = {
     "TikTok": r"tik\s?tok", "Facebook": r"facebook", "Twitter": r"twitter", "Pinterest": r"pinterest",
     "Snapchat": r"snap\s?chat", "Reddit": r"reddit", "WhatsApp": r"whats\s?app", "Telegram": r"telegram",
 }
-_MONEY = re.compile(r"[$€£]\s?\d|\b\d[\d,.]*\s?(?:k|m|usd|eur|gbp|dollars?|euros?|pounds?)\b|\bbudget of\b",
-                    re.IGNORECASE)
-_NUMBER_WORDS = r"one|two|three|four|five|six|eight|ten|twelve|a|an"
-_DURATION = re.compile(rf"\b(?:\d+|{_NUMBER_WORDS})\s*-?\s*(?:days?|weeks?|months?)\b|\b(?:fortnight|quarter)\b",
-                       re.IGNORECASE)
-MIN_DAYS, MAX_DAYS = 1, 90  # CampaignBlueprint.duration_days
+MIN_DAYS = 1  # CampaignBlueprint.duration_days; MAX_DAYS is in campaign_terms
 # Request length (v3 fix 7). Over the maximum is an error, never a silent truncation: a cut
 # request could lose the platform list or a brand constraint. Fewer than MIN_REQUEST_WORDS
 # words ("campaign") names no product or goal; the model would invent the whole brief.
@@ -37,13 +35,10 @@ _WORD = re.compile(r"[^\W\d_]+")
 _SCRIPTS = {"DEVANAGARI": "Hindi", "BENGALI": "Bengali", "TAMIL": "Tamil", "TELUGU": "Telugu",
             "ARABIC": "Arabic", "CYRILLIC": "Russian", "CJK": "Chinese", "HIRAGANA": "Japanese",
             "KATAKANA": "Japanese", "HANGUL": "Korean", "GREEK": "Greek", "THAI": "Thai"}
-_UNITS = {"day": 1, "week": 7, "month": 30}
-_NUMBER_VALUES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10,
-                  "twelve": 12, "a": 1, "an": 1}
 # Budget cap: US$10 million for one campaign. A self-serve 1-90 day kit above that is almost
 # certainly a typo (extra zeros) or a test of the limits, and the allocator's integer-cent maths
-# is exact far beyond it. One constant for the CLI, preflight and RunConfig.
-MAX_BUDGET_USD = 10_000_000
+# is exact far beyond it. One constant (campaign_terms.MAX_BUDGET_USD) for the CLI, preflight and
+# RunConfig.
 
 
 class PreflightError(ValueError):
@@ -99,30 +94,14 @@ def request_language(request: str) -> str | None:
 
 
 def request_days(request: str) -> int | None:
-    """The first duration the request states ("2-week" 14, "one-day" 1, "quarter" 90)."""
-    m = _DURATION.search(request)
-    if not m:
-        return None
-    text = m[0].casefold()
-    if "fortnight" in text:
-        return 14
-    if "quarter" in text:
-        return 90
-    n = re.match(r"\d+|[a-z]+", text)[0]
-    count = int(n) if n.isdigit() else _NUMBER_VALUES.get(n, 1)
-    unit = next(v for k, v in _UNITS.items() if k in text)
-    return count * unit
+    """The first campaign length the request states ("2-week" 14, "one-day" 1, "this quarter" 90)."""
+    return next(iter(stated_days(request)), None)
 
 
 def language_notice(language: str) -> str:
     return (f"Your request is in {language}; the copy is written in English, because the brand facts are "
             f"cited verbatim in English and the claim checks (look-alike letters, claim words) read English "
             f"only. Have the approved copy translated.")
-
-
-def days_notice(flag_days: int, stated_days: int) -> str:
-    return (f"--days {flag_days} was used; your request says {stated_days} day"
-            f"{'s' if stated_days != 1 else ''}. The option wins.")
 
 
 def check_request(request: str) -> RequestCheck:
@@ -133,8 +112,8 @@ def check_request(request: str) -> RequestCheck:
              if re.search(rf"\b{pattern}\b", request, re.IGNORECASE)]
     check = RequestCheck(unsupported_platforms=found,
                          names_supported_platform=bool(_SUPPORTED.search(request)),
-                         budget_in_request=bool(_MONEY.search(request)),
-                         duration_in_request=bool(_DURATION.search(request)),
+                         budget_in_request=stated_budget(request).any,
+                         duration_in_request=bool(stated_days(request)),
                          language=request_language(request), request_days=request_days(request))
     if found and not check.names_supported_platform:
         raise PreflightError(f"{', '.join(found)} {'is' if len(found) == 1 else 'are'} not supported; "

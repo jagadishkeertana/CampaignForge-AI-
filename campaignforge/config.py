@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     cloudflare_api_token: SecretStr | None = None
     # API / UI banner backgrounds: placeholder or flux (checked in api/app.py). The CLI uses --images.
     campaignforge_images: str = "placeholder"
+    # Logo watermark on every banner (API, studio CLI). Missing or unreadable = a run warning.
+    # Default: the wordmark scripts/make_logo.py draws from the brand documents.
+    campaignforge_logo: str = "data/brand/logo.png"
     # Optional: web research through Tavily first, DuckDuckGo as the backup (tools/search.py).
     # Empty -> DuckDuckGo only, as before. Never logged or written to any output.
     tavily_api_key: SecretStr | None = None

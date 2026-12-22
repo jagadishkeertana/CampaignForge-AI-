@@ -58,7 +58,7 @@ from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT
 from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
                                         RunConfig)
 from campaignforge.tools.banner import (DEFAULT_BRAND_COLOR, ImageProvider,
-                                       PlaceholderImageProvider)
+                                       PlaceholderImageProvider, logo_or_warning)
 from campaignforge.tools.publisher import PublishQueue, default_queue, utc_now
 from campaignforge.tools.search import Searcher, ddgs_search
 from campaignforge.studio.preflight import (assumption_line, check_rag_index, check_request, days_notice,
@@ -274,9 +274,11 @@ class Studio:
         d = self.deps
         self.queue = d.queue or default_queue(self.output_dir)
         self.tz = d.tz or d.now().astimezone().tzinfo
-        self.registry = build_registry(self.output_dir, d.image_provider, d.logo_path, self.queue)
+        # A missing or unreadable logo is a warning in the designer step, not a crash here.
+        self.logo_path, self.logo_warning = logo_or_warning(d.logo_path)
+        self.registry = build_registry(self.output_dir, d.image_provider, self.logo_path, self.queue)
         self.fallback_registry = build_registry(self.output_dir, PlaceholderImageProvider(),
-                                                d.logo_path, self.queue)
+                                                self.logo_path, self.queue)
         self.critic_llm = d.critic_llm or d.client
 
     # ----- bookkeeping -----
@@ -340,9 +342,10 @@ class Studio:
         before = self._usage()
         if state.blueprint is None and _failed(state, NodeName.DIRECTOR) < MAX_ATTEMPTS:
             try:
+                found: list[str] = []   # a defaulted, corrected or overridden budget or duration (fix 11)
                 blueprint = stage_blueprint(self.deps.client, cfg.request, budget_usd=cfg.budget_usd,
-                                            duration_days=cfg.duration_days)
-                updates.update(blueprint=blueprint, plan_steps=make_plan(blueprint, cfg))
+                                            duration_days=cfg.duration_days, warnings=found)
+                updates.update(blueprint=blueprint, plan_steps=make_plan(blueprint, cfg), warnings=found)
                 events.append(self._event(NodeName.DIRECTOR, "done",
                                           f"planned {_plural(len(updates['plan_steps']), 'step')} for "
                                           + _plural(len(blueprint.creative_briefs), "platform"), before))
@@ -353,7 +356,7 @@ class Studio:
                 updates.update(attempts={**state.attempts, key: attempts_after_failure(NodeName.DIRECTOR, tries, exc)},
                                errors=[message])
                 events.append(self._event(NodeName.DIRECTOR, "failed", message, before))
-        view = state.model_copy(update={k: v for k, v in updates.items() if k not in ("errors", "events")})
+        view = state.model_copy(update={k: v for k, v in updates.items() if k not in ("errors", "events", "warnings")})
         node, extra = decide(view)
         updates.update(extra)
         if "revision_round" in extra:
@@ -393,10 +396,18 @@ class Studio:
             if kept:
                 context.append("Headlines already used on the other platforms (write a different headline "
                                "for each platform you rewrite): " + "; ".join(kept))
+        # Phase C fix 10: the same for calls to action; a fallback CTA avoids them too.
+        kept_ctas = [(b.platform.value, b.cta) for b in blueprint.creative_briefs
+                     if b.platform not in targets and b.cta.strip()]
+        if r > 0 and kept_ctas:
+            context.append("Calls to action already used on the other platforms (write a different call to "
+                           "action for each platform you rewrite): "
+                           + "; ".join(f"{p}: {cta!r}" for p, cta in kept_ctas))
         mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
         unsupported = self._unsupported_features(state)
         saved = (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
-                 grounder.unsupported_features)
+                 grounder.unsupported_features, grounder.kept_ctas)
+        grounder.kept_ctas = tuple(cta for _, cta in kept_ctas)
         grounder.unsupported_features = unsupported  # CopyChecker blocks them in every line
         grounder._copy_mode = mode  # degraded attempt: strict copy (same switch as --copy-mode)
         # Pain points are the audience's problem, not product claims: the critic checks them
@@ -408,7 +419,7 @@ class Studio:
             revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
         finally:
             (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
-             grounder.unsupported_features) = saved
+             grounder.unsupported_features, grounder.kept_ctas) = saved
         snapshot = GroundingSnapshot.from_grounding(grounding)
         if r == 0:
             new_blueprint, merged = revised, snapshot
@@ -465,13 +476,19 @@ class Studio:
         subset = blueprint.model_copy(update={"creative_briefs": [
             b for b in blueprint.creative_briefs if b.platform in targets]})
         made, warnings = stage_banners(registry, subset, color)
+        # Both registries' banner tools were built with self.logo_path, so it is on every banner
+        # made here exactly when it is set (the tool's own result says the same: logo_applied).
+        logos = {name: self.logo_path is not None for name in made}
         missing = [p.value for p in targets if p.value not in made]
         if missing and not degraded:
             raise CampaignError(f"banner failed for {', '.join(missing)}: {'; '.join(warnings)}")
         banners = {**state.banners, **{Platform(k): Path(v) for k, v in made.items()}}
         if degraded:
             warnings = warnings + ["banners made with the placeholder background after failed attempts"]
+        if self.logo_warning and self.logo_warning not in state.warnings:
+            warnings = warnings + [self.logo_warning]
         return {"banners": banners, "design_round": r, "warnings": warnings,
+                "banner_logos": {**state.banner_logos, **{Platform(k): v for k, v in logos.items()}},
                 "_message": f"{len(made)} visual(s) in {color}"}
 
     def _unsupported_features(self, state: CampaignState) -> dict[str, list[str]]:
@@ -492,9 +509,11 @@ class Studio:
         r, blueprint = state.revision_round, state.blueprint
         assert blueprint is not None
         updates: dict[str, Any] = {}
+        split_notes: list[str] = []
         if state.budget is None or state.schedule_csv is None:
-            budget, schedule_csv, posting_days = stage_schedule(self.registry, blueprint)
+            budget, schedule_csv, posting_days = stage_schedule(self.registry, blueprint, state.config.request)
             updates.update(budget=budget, schedule_csv=schedule_csv, posting_days=posting_days)
+            split_notes = [n for n in budget.get("split_notes", []) if n not in state.warnings]
         descriptions = state.grounding.descriptions_by_platform if state.grounding else {}
         updates["deliverables"] = {
             b.platform: build_deliverable(b, description=descriptions.get(b.platform.value, ""),
@@ -530,6 +549,7 @@ class Studio:
         revise = [p for p, c in found.items() if not c.passed and c.error is None]
         warnings += [f"critic could not score {p.value}: {c.error}" for p, c in found.items() if c.error]
         warnings += [f"round {r}: {note}" for c in found.values() for note in c.dropped_fixes]
+        warnings = split_notes + warnings
         updates.update(critiques={**state.critiques, **found}, critique_history=list(found.values()),
                        revise_targets=revise, qa_round=r, warnings=warnings)
         updates["_message"] = "; ".join(

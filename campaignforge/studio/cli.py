@@ -29,7 +29,7 @@ from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
 from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
                                             parse_budget, prepare_output_dir)
 from campaignforge.studio.state import CampaignState, RunConfig
-from campaignforge.tools.banner import DEFAULT_BRAND_COLOR
+from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, DEFAULT_LOGO, resolve_logo
 from campaignforge.tools.search import searcher_from_settings
 
 
@@ -136,7 +136,10 @@ def main(argv: list[str] | None = None) -> int:
         grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider), docs_dir=args.docs,
                                  memory=memory, copy_mode=args.copy_mode)
         deps = StudioDeps(client=client, grounder=grounder, image_provider=image_provider(args.images, settings),
-                          memory=memory, logo_path=args.logo, brand_color=args.brand_color,
+                          memory=memory, brand_color=args.brand_color,
+                          # --logo, else CAMPAIGNFORGE_LOGO (environment or .env); a missing
+                          # default is a run warning (graph designer step), not an error
+                          logo_path=args.logo or resolve_logo(getattr(settings, "campaignforge_logo", DEFAULT_LOGO)),
                           max_posts_per_platform=args.max_posts, post_hour=args.post_hour,
                           start_date=args.start_date, searcher=searcher_from_settings(settings))
         print(f"Model: {provider.name} / {provider.model}")

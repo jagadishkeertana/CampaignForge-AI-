@@ -91,11 +91,11 @@ def env(tmp_path, monkeypatch):
     )
     queue = PublishQueue(tmp_path / "publish_queue.db", tmp_path / "banners", now=lambda: NOW)
 
-    def go(provider=None, **kwargs):
+    def go(provider=None, request="Launch a campaign", **kwargs):
         client = ToolLLMClient(provider or search_script(), sleep=lambda s: None)
         options = dict(output_dir=tmp_path, queue=queue, now=lambda: NOW, tz=timezone.utc,
                        start_date=START, searcher=fake_search)
-        return run_campaign(client, "Launch a campaign", **{**options, **kwargs})
+        return run_campaign(client, request, **{**options, **kwargs})
 
     return go, queue, tmp_path
 
@@ -206,10 +206,12 @@ def test_past_start_date_queues_nothing_and_says_why(env):
 
 def test_unusable_blueprint_is_a_clear_error(env, monkeypatch):
     go, _, _ = env
-    bad = CampaignBlueprint.model_validate(BLUEPRINT).model_copy(update={"duration_days": 120})  # bypasses validation
+    # Bypasses validation. Code now replaces a bad duration or budget itself (Phase C fix 11), so the
+    # request is one whose amount it cannot read (euros): the blueprint's own figure is used.
+    bad = CampaignBlueprint.model_validate(BLUEPRINT).model_copy(update={"total_budget_usd": -1.0})
     monkeypatch.setattr(orchestrator, "generate_blueprint", lambda c, r: StructuredResult(bad, []))
     with pytest.raises(CampaignError, match="budget step failed"):
-        go(do_research=False)
+        go(request="Launch a campaign with \u20ac5,000 for 1 week or 2 weeks", do_research=False)
 
 
 @pytest.mark.parametrize(

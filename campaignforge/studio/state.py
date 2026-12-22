@@ -237,6 +237,7 @@ class CampaignState(BaseModel):
     grounding: GroundingSnapshot | None = None
     copies: dict[Platform, CitedPlatformCopy] = Field(default_factory=dict)
     banners: dict[Platform, Path] = Field(default_factory=dict)
+    banner_logos: dict[Platform, bool] = Field(default_factory=dict)   # logo watermark applied
     deliverables: dict[Platform, PlatformDeliverable] = Field(default_factory=dict)
     budget: dict[str, Any] | None = None                 # allocator output (for the copy deck)
     schedule_csv: Path | None = None

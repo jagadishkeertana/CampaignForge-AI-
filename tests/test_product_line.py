@@ -38,6 +38,8 @@ CORPUS = "Zentrova Flow is a workflow automation product for B2B operations team
 # One headline per platform (Phase B fix 4 fails a headline two platforms share).
 HEADLINES = {"linkedin": "Close the month calmly", "instagram": "Where do approvals stall?",
              "youtube": "Stop chasing month-end sign-offs"}
+CTAS = {"linkedin": "Book a workflow demo", "instagram": "Book a demo for your team",
+        "youtube": "Book a process demo"}   # one per platform too (Phase C fix 10)
 
 
 def copy_reply(fact_ids_by_platform):
@@ -48,7 +50,7 @@ def copy_reply(fact_ids_by_platform):
                        "hook": "Still chasing approvals by email?",
                        "body": ["Month-end approvals stall in long email chains.", "Give your team one clear path."],
                        "description": "A calmer close for finance teams.", "hashtags": ["#Finance"],
-                       "fact_ids": fact_ids, "cta": "Book a demo"})
+                       "fact_ids": fact_ids, "cta": CTAS.get(platform, "Book a workflow demo")})
     return {"copies": copies}
 
 

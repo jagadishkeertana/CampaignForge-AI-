@@ -33,6 +33,9 @@ HALLUCINATED = {
 # headline that two platforms of one campaign share; before, this fake gave all three the same one).
 HEADLINES = {"linkedin": "Rethink your team handoffs", "instagram": "Where does work get stuck?",
              "youtube": "Stop chasing updates by hand"}
+# One call to action per platform, for the same reason (Phase C fix 10: a shared CTA fails).
+CTAS = {"linkedin": "Book a workflow demo", "instagram": "Book a demo for your team",
+        "youtube": "Book a process demo"}
 
 
 def writer_reply(fact_ids, **override):
@@ -44,7 +47,7 @@ def writer_reply(fact_ids, **override):
             "body": ["Are manual handoffs slowing your team down?", "See how your week could look."],
             "description": "Explore a calmer way to run operations.",
             "hashtags": ["#Operations", "#B2B", "#FreeForever"],
-            "fact_ids": fact_ids, "cta": "Book a demo",
+            "fact_ids": fact_ids, "cta": CTAS[platform],
         }
         copy.update(override)
         copies.append(copy)

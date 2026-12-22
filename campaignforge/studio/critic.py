@@ -76,6 +76,7 @@ from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platf
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
 from campaignforge.studio.formats import headline_problem
+from campaignforge.tools.budget import SPLIT_MATCH_PCT, StatedSplit, stated_split
 from campaignforge.studio.preflight import campaign_words_only
 from campaignforge.studio.rubric import FIX_CAP_RULE, cap_for_fixes, shared_anchors
 from campaignforge.studio.state import (HARD_FAILURE_SCORE_CAP, AssetCritique, CampaignState,
@@ -89,6 +90,7 @@ EMPTY_HEADLINE_CAP = 7.0   # below the default pass score of 8, so the loop rewr
 # Phase B fix 4: v3 mp-launch-3p loop r3 shipped "Where does work get stuck?" on Instagram and
 # YouTube; round 1 rewrote Instagram only and nothing compared it with YouTube's headline.
 DUPLICATE_HEADLINE_CAP = 7.0
+DUPLICATE_CTA_CAP = 7.0        # Phase C fix 10: the same rule for the call to action
 BUDGET_TOLERANCE_CENTS = 1
 SPLIT_TOLERANCE_PCT = 0.01
 # Pixels within ACCENT_TOLERANCE per channel of the accent colour needed to count it as used.
@@ -523,8 +525,44 @@ def check_budget(state: CampaignState) -> list[str]:
     if abs(total - expected) > BUDGET_TOLERANCE_CENTS:
         problems.append(f"schedule sums to ${total / 100:.2f}, budget is ${expected / 100:.2f} "
                         f"(off by {abs(total - expected)} cents)")
-    # Per-platform spend is NOT compared with the blueprint's channel_split: the budget
-    # allocator (tools/budget.choose_split) re-splits by cost per lead on purpose.
+    # Per-platform spend is NOT compared with the blueprint's channel_split when the request
+    # states no split: the budget allocator (tools/budget.choose_split) re-splits by cost per
+    # lead on purpose. When it does state one (Phase C fix 8), the schedule must follow it.
+    stated = stated_split(state.config.request, [b.platform.value for b in blueprint.creative_briefs],
+                          quote=blueprint.split_quote)
+    if stated is not None and total > 0:
+        problems += split_problems(stated, cents, state.budget)
+    return problems
+
+
+def split_problems(stated: StatedSplit, cents: dict[str, int], budget: dict[str, Any] | None) -> list[str]:
+    """The schedule against the split the request states: every share within SPLIT_MATCH_PCT of
+    the split used (for an explicit split, also of the request's own figures), and for a
+    direction the named platform strictly the largest. A tiny budget whose 1-cent-a-day floor
+    moves the shares is not judged on them."""
+    total = sum(cents.values())
+    shares = {p: c * 100 / total for p, c in cents.items()}
+    used = (budget or {}).get("split_used")
+    if "tiny budget" in str((budget or {}).get("split_method", "")):
+        return []
+    problems: list[str] = []
+    wanted = [("the split used", used)] if used else []
+    if stated.kind == "explicit":
+        wanted.append(("the request's split", stated.pcts))
+    if not used:
+        problems.append(f"the request states a split ({stated.phrase!r}) but the schedule records no split used")
+    for label, split in wanted:
+        off = {p: shares.get(p, 0.0) - float(v) for p, v in (split or {}).items()
+               if abs(shares.get(p, 0.0) - float(v)) > SPLIT_MATCH_PCT}
+        if off:
+            shown = ", ".join(f"{p} {shares.get(p, 0.0):.1f}% vs {float(split[p]):.1f}%" for p in off)
+            problems.append(f"schedule shares differ from {label} by more than {SPLIT_MATCH_PCT:g} points: {shown}")
+    if stated.kind == "direction":
+        lead = stated.platform
+        if not all(shares.get(lead, 0.0) > v for p, v in shares.items() if p != lead):
+            shown = ", ".join(f"{p} {v:.1f}%" for p, v in sorted(shares.items()))
+            problems.append(f"the request puts most of the budget on {lead} ({stated.phrase!r}), "
+                            f"but {lead} is not the largest share in the schedule ({shown})")
     return problems
 
 
@@ -991,10 +1029,19 @@ def duplicate_headlines(state: CampaignState, wanted: Sequence[Platform]) -> dic
     """Platform -> the platform whose headline it repeats, for every platform being critiqued now
     that must change. Within a group of equal headlines one keeps it: a platform not critiqued in
     this round (its copy is final) if there is one, else the first in the blueprint's order."""
+    return _repeats(state, wanted, "headline")
+
+
+def duplicate_ctas(state: CampaignState, wanted: Sequence[Platform]) -> dict[Platform, Platform]:
+    """Platform -> the platform whose call to action it repeats: duplicate_headlines' rule."""
+    return _repeats(state, wanted, "cta")
+
+
+def _repeats(state: CampaignState, wanted: Sequence[Platform], field_name: str) -> dict[Platform, Platform]:
     briefs = state.blueprint.creative_briefs  # type: ignore[union-attr]
     groups: dict[str, list[Platform]] = {}
     for brief in briefs:
-        key = headline_key(brief.headline)
+        key = headline_key(getattr(brief, field_name))
         if key:
             groups.setdefault(key, []).append(brief.platform)
     out: dict[Platform, Platform] = {}
@@ -1059,6 +1106,7 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
     terms = list(dict.fromkeys(list(state.unsupported_terms) + round_terms))
 
     repeats = duplicate_headlines(state, list(reports))
+    cta_repeats = duplicate_ctas(state, list(reports))
     out: dict[Platform, AssetCritique] = {}
     for platform, report in reports.items():
         rubric = rubrics.get(platform)
@@ -1090,6 +1138,11 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
             headline = _brief(state, platform).headline
             llm_fixes = [f"Rewrite the {platform.value} headline: {headline!r} is already the {other.value} "
                          f"headline; give {platform.value} a different one.", *llm_fixes]
+        same_cta = cta_repeats.get(platform)
+        if same_cta is not None:   # the same call to action on two platforms: this one is rewritten
+            score = min(score, DUPLICATE_CTA_CAP)
+            llm_fixes = [f"Rewrite the {platform.value} CTA: {_brief(state, platform).cta!r} is already the "
+                         f"{same_cta.value} CTA; give {platform.value} a different specific one.", *llm_fixes]
         fixes = _merge_fixes(report.fixes, blocked_words_fix(report), fallback_fixes(report, state), llm_fixes)
         score = cap_for_fixes(score, fixes)   # 10 with a listed fix is a contradiction: at most 9
         out[platform] = AssetCritique(

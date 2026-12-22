@@ -1,7 +1,8 @@
 """Budget and ROI allocator: deterministic arithmetic, no LLM and no eval()."""
 
 import csv
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -67,6 +68,13 @@ class BudgetArgs(ToolArgs):
     value_per_lead_usd: float | None = Field(
         default=None, gt=0, description="Only if the user stated it."
     )
+    # Set by code from the request (stated_split / split_for_request), never by the model.
+    split_source: Literal["request", "blueprint"] | None = Field(
+        default=None, description="Set by code only; omit it."
+    )
+    lead_platform: PlatformName | None = Field(
+        default=None, description="Set by code only; omit it."
+    )
 
     @model_validator(mode="after")
     def check_split(self) -> "BudgetArgs":
@@ -81,6 +89,16 @@ class BudgetArgs(ToolArgs):
             for platform, pct in zip(PLATFORMS, pcts):
                 if pct > 0 and platform not in self.platforms:
                     raise ValueError(f"{platform} has budget but is not in platforms")
+        if self.lead_platform is not None:
+            raise ValueError("lead_platform cannot be combined with percentages")
+        return self
+
+    @model_validator(mode="after")
+    def check_source(self) -> "BudgetArgs":
+        if self.split_source is not None and self.linkedin_pct is None:
+            raise ValueError("split_source needs the percentages it describes")
+        if self.lead_platform is not None and self.lead_platform not in self.platforms:
+            raise ValueError(f"lead_platform {self.lead_platform} is not in platforms")
         return self
 
 
@@ -134,13 +152,251 @@ def proportional_with_floor(weights: dict[str, float], pool: float) -> dict[str,
         floored |= low
 
 
+# ---------- the split the request states (Phase C fix 8) ---------------------------------------
+# v3 tb-realloc-linkedin ("move most of the budget to LinkedIn") spent LinkedIn 36.5% and
+# mp-youtube-heavy ("put most of the budget into YouTube") spent YouTube 10%: the schedule was
+# split by cost per lead whatever the request said. Deterministic, no LLM.
+ASSUMED_LEAD_PCT = 60.0      # the named platform's share when the request gives no figure
+SPLIT_MATCH_PCT = 0.5        # a stated split is followed when every share is within this
+_PLAT = r"(linkedin|instagram|youtube)"
+_PCT = r"(\d{1,3}(?:\.\d+)?)\s*(?:%|percent\b|per\s+cent\b)"
+_PCT_THEN_PLATFORM = re.compile(
+    _PCT + r"\s*(?:of\s+(?:the\s+|our\s+)?(?:budget|spend)\s*)?(?:(?:goes\s+)?(?:to|on|for|in|into)\s+)?"
+    + _PLAT + r"\b", re.IGNORECASE)
+_PLATFORM_THEN_PCT = re.compile(r"\b" + _PLAT + r"\s*(?::|=|-|\u2013|at|gets|getting|with)?\s*" + _PCT,
+                                re.IGNORECASE)
+# Phase C fix 8b: the live request "Put most of the $5,000 budget into LinkedIn" was missed: the
+# old pattern allowed only "the|our" between "most of" and "budget". The words between a
+# preference word and its platform may now be anything inside one clause (a clause ends at . ; :
+# ! ? or a comma that is not inside a number such as "$5,000"), up to SPLIT_GAP_CHARS.
+SPLIT_GAP_CHARS = 60
+_GAP = r"(?:[^.,;:!?\n]|[.,](?=\d)){0,%d}?"
+# A budget word or an amount: what makes "most ... LinkedIn" about money, not about buyers.
+_BUDGET = re.compile(r"\b(?:budget|spend|spending|money|funds?|dollars?|usd|investment|ad\s+spend)\b|"
+                     r"\$\s?\d|\b\d[\d,.]*\s?(?:k|K)\b", re.IGNORECASE)
+_PLACE_VERB = re.compile(r"\b(?:put|puts|putting|move|shift|allocate|invest|spend|give|direct|send|push|"
+                         r"assign|devote|dedicate)\b[^.,;:!?\n]{0,25}$", re.IGNORECASE)
+_STRONG = r"(?:most|(?:the\s+)?majority|(?:the\s+)?bulk|lion'?s\s+share|largest|biggest|more)"
+_DIRECTIONS = (
+    # A. preference word ... to/into/on <platform>: "most of the $5,000 budget into LinkedIn",
+    #    "most of our $5k spend on LinkedIn", "put the majority into LinkedIn". Needs a budget
+    #    word or amount in between, or a placing verb just before ("put", "move", "allocate").
+    ("budget", re.compile(r"\b(?P<pref>" + _STRONG + r")\b(?P<gap>" + _GAP % SPLIT_GAP_CHARS
+                          + r")\b(?:to|into|on|onto|for|in|towards?|at)\s+(?:the\s+)?" + _PLAT + r"\b",
+                          re.IGNORECASE)),
+    # B. a verb of preference right before the platform: "prioritise LinkedIn", "focus on YouTube",
+    #    "mainly Instagram". ("Focus on workflow automation" names no platform: no match.)
+    ("plain", re.compile(r"\b(?:prioriti[sz](?:e|es|ed|ing)|focus(?:ed|ing|es)?\s+on|concentrat\w*\s+on|mainly|"
+                         r"primarily|largely)\s+(?:on\s+)?(?:the\s+)?" + _PLAT + r"\b", re.IGNORECASE)),
+    # C. <platform> ... gets most of the budget: "LinkedIn should get most of the budget",
+    #    "LinkedIn is the priority". The amount word must follow within the clause (not "gets the
+    #    most engagement").
+    ("after", re.compile(r"\b" + _PLAT + r"\b(?P<gap>" + _GAP % 30 + r")\b(?:get|gets|getting|receive|receives|"
+                         r"take|takes|has|have|is|be)\b(?P<gap2>" + _GAP % 20 + r")\b(?P<pref>" + _STRONG
+                         + r"|priority|top\s+priority)\b(?P<tail>" + _GAP % 40 + r")(?=[.,;:!?\n]|$)",
+                         re.IGNORECASE)),
+    # D. "YouTube-first", "LinkedIn-heavy" (hyphen: "post on LinkedIn first" is about timing)
+    ("plain", re.compile(r"\b" + _PLAT + r"-(?:first|heavy|led|focused|centric)\b", re.IGNORECASE)),
+    # E. "move the budget to LinkedIn", "shift spend to Instagram"
+    ("plain", re.compile(r"\b(?:move|shift|reallocate)\b[^.,;:!?]{0,30}?\b(?:budget|spend|money)\b"
+                         r"[^.,;:!?]{0,20}?\b(?:to|into|onto|towards?)\s+(?:the\s+)?" + _PLAT + r"\b",
+                         re.IGNORECASE)),
+)
+
+
+@dataclass(frozen=True)
+class StatedSplit:
+    kind: Literal["explicit", "direction"]
+    platform: str | None = None              # direction: the platform the request names
+    pcts: dict[str, float] | None = None     # explicit: platform -> percent, totals 100
+    phrase: str = ""                         # the request's own words
+
+
+def _explicit(request: str, platforms: Sequence[str]) -> StatedSplit | None:
+    given: dict[str, float] = {}
+    words: list[str] = []
+    for rx, pct_group, plat_group in ((_PCT_THEN_PLATFORM, 1, 2), (_PLATFORM_THEN_PCT, 2, 1)):
+        for m in rx.finditer(request):
+            platform, pct = m.group(plat_group).casefold(), float(m.group(pct_group))
+            if given.get(platform, pct) != pct:
+                return None                   # two different figures for one platform
+            given[platform] = pct
+            words.append(m.group(0))
+    if not given or any(p not in platforms for p in given):
+        return None
+    missing = [p for p in platforms if p not in given]
+    if len(missing) == 1 and sum(given.values()) < 100 and re.search(r"\b(?:rest|remainder|remaining)\b",
+                                                                      request, re.IGNORECASE):
+        given[missing[0]] = 100 - sum(given.values())   # "70% LinkedIn and the rest on Instagram"
+    if any(p not in given for p in platforms) or abs(sum(given.values()) - 100) > SPLIT_MATCH_PCT:
+        return None                           # figures that do not make a whole split
+    return StatedSplit("explicit", pcts={p: given[p] for p in PLATFORMS if p in given}, phrase="; ".join(words))
+
+
+def _leads(text: str) -> dict[str, str]:
+    """Platform -> the words naming it as the one that gets most of the budget (regex only)."""
+    named: dict[str, str] = {}
+    for kind, rx in _DIRECTIONS:
+        for m in rx.finditer(text):
+            if kind == "budget":
+                before = text[max(0, m.start() - 30):m.start()]
+                if not (_BUDGET.search(m.group("gap")) or _PLACE_VERB.search(before)):
+                    continue        # "the most engaged buyers on LinkedIn": not about money
+            if kind == "after" and m.group("pref").casefold() not in ("priority", "top priority") \
+                    and not _BUDGET.search(m.group("tail")):
+                continue            # "LinkedIn gets the most engagement"
+            platform = next(g for g in m.groups() if g and g.casefold() in PLATFORMS).casefold()
+            named.setdefault(platform, m.group(0).strip())
+    return named
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+_SPLIT_WORDS = re.compile(r"\b(?:most|majority|bulk|lion'?s\s+share|largest|biggest|more|prioriti[sz]\w*|"
+                          r"priority|focus\w*|mainly|primarily|largely|first|heavy|rest|remaining|remainder|"
+                          r"budget|spend|percent)\b|%", re.IGNORECASE)
+
+
+def verify_quote(request: str, quote: str, platforms: Sequence[str]) -> tuple[StatedSplit | None, str | None]:
+    """The blueprint's split_quote, checked against the request: it must appear there (case and
+    spacing aside), name a funded platform and say something about dividing the budget. Returns
+    (what it states, None) or (None, why it was not used); (None, None) for an empty quote."""
+    quote = " ".join((quote or "").split())
+    if not quote:
+        return None, None
+    if _norm(quote) not in _norm(request):
+        return None, f"split_quote {quote[:120]!r} is not in the request"
+    named = [p for p in platforms if re.search(r"\b" + p + r"\b", quote, re.IGNORECASE)]
+    if not named:
+        return None, f"split_quote {quote[:120]!r} names no platform of this campaign"
+    explicit = _explicit(quote, platforms)
+    if explicit is not None:
+        return explicit, None
+    if not _SPLIT_WORDS.search(quote):
+        return None, f"split_quote {quote[:120]!r} does not say how the budget is divided"
+    leads = [p for p in _leads(quote) if p in platforms]
+    if len(leads) == 1:
+        return StatedSplit("direction", platform=leads[0], phrase=quote), None
+    if len(named) == 1:
+        return StatedSplit("direction", platform=named[0], phrase=quote), None
+    return None, f"split_quote {quote[:120]!r} does not say which platform gets most of the budget"
+
+
+def detect_split(request: str, platforms: Sequence[str], *, quote: str = "",
+                 flagged: bool = False) -> tuple[StatedSplit | None, list[str]]:
+    """The split the request states, and notes for the run's warnings. The union of (a) explicit
+    percentages in the request, (b) the blueprint's split_quote, verified against the request
+    (verify_quote), and (c) the regex fallback (_DIRECTIONS). Two different platforms named as
+    the main one -> None. `flagged` (blueprint.split_stated) is never trusted alone: it only
+    adds a note when no usable quote backs it."""
+    platforms = [str(getattr(p, "value", p)).casefold() for p in platforms]
+    notes: list[str] = []
+    from_quote, problem = verify_quote(request, quote, platforms)
+    if problem:
+        notes.append(f"Budget split: the blueprint's {problem}; it was not used.")
+    elif flagged and from_quote is None:
+        notes.append("Budget split: the blueprint says the request states a split but quotes no words "
+                     "for it; it was not used.")
+    explicit = _explicit(request, platforms)
+    if explicit is not None:
+        return explicit, notes
+    if from_quote is not None and from_quote.kind == "explicit":
+        return from_quote, notes
+    leads = {p: phrase for p, phrase in _leads(request).items() if p in platforms}
+    if from_quote is not None:
+        leads.setdefault(from_quote.platform, from_quote.phrase)
+    if len(leads) != 1 or len(platforms) < 2:
+        if len(leads) > 1:
+            notes.append(f"Budget split: the request names {' and '.join(sorted(leads))} as the main "
+                         "platform; no split was taken from it.")
+        return None, notes
+    [(platform, phrase)] = leads.items()
+    return StatedSplit("direction", platform=platform, phrase=phrase), notes
+
+
+def stated_split(request: str, platforms: Sequence[str], quote: str = "") -> StatedSplit | None:
+    """What the request says about the split: "explicit" (percentages tied to platform names that
+    make a whole split), "direction" (one campaign platform gets most of the budget), or None
+    (nothing, figures that do not total 100, or two platforms named as the main one). `quote`:
+    the blueprint's split_quote, used only once verified against the request."""
+    return detect_split(request, platforms, quote=quote)[0]
+
+
+@dataclass(frozen=True)
+class SplitChoice:
+    pcts: dict[str, float] | None             # passed to allocate_budget; None = allocator decides
+    source: Literal["request", "blueprint", "assumed"] | None
+    lead_platform: str | None = None          # assumed: the platform that gets ASSUMED_LEAD_PCT
+
+    def budget_args(self) -> dict[str, Any]:
+        """Extra allocate_budget arguments for this choice."""
+        if self.source == "assumed":
+            return {"lead_platform": self.lead_platform}
+        if self.pcts is None:
+            return {}
+        return {**{f"{p}_pct": self.pcts.get(p, 0.0) for p in PLATFORMS}, "split_source": self.source}
+
+
+def split_for_request(stated: StatedSplit | None, blueprint_pcts: Mapping[str, float],
+                      platforms: Sequence[str]) -> SplitChoice:
+    """explicit -> the request's percentages; direction -> the blueprint's split if the named
+    platform has the strictly largest share there, else an ASSUMED split (named platform 60%, the
+    rest by cost per lead); None -> the cost-per-lead allocator, unchanged."""
+    if stated is None:
+        return SplitChoice(None, None)
+    if stated.kind == "explicit":
+        return SplitChoice(dict(stated.pcts or {}), "request")
+    names = [str(getattr(p, "value", p)).casefold() for p in platforms]
+    shares = {p: float(blueprint_pcts.get(p, 0.0)) for p in names}
+    total = sum(shares.values())
+    lead = stated.platform
+    if total > 0 and all(shares[lead] > v for p, v in shares.items() if p != lead):
+        return SplitChoice({p: shares[p] * 100 / total for p in names}, "blueprint")
+    return SplitChoice(None, "assumed", lead)
+
+
+def assumed_split(args: BudgetArgs, costs: Mapping[str, CostPerLead]) -> tuple[dict[str, float], str]:
+    """ASSUMED: lead_platform gets ASSUMED_LEAD_PCT, the others share the rest by cost per lead
+    (a channel with no cost per lead gets the usual test share; with none known, equal shares)."""
+    lead = args.lead_platform
+    others = [p for p in PLATFORMS if p in args.platforms and p != lead]
+    split = dict.fromkeys(PLATFORMS, 0.0)
+    split[lead] = ASSUMED_LEAD_PCT if others else 100.0
+    pool = 100 - split[lead]
+    known = [p for p in others if costs[p].split_usd is not None]
+    unknown = [p for p in others if p not in known]
+    if others and not known:
+        for p in others:
+            split[p] = pool / len(others)
+    elif others:
+        for p in unknown:
+            split[p] = TEST_SHARE_PCT
+        inverse = {p: 1 / costs[p].split_usd for p in known}
+        split.update(proportional_with_floor(inverse, pool - TEST_SHARE_PCT * len(unknown)))
+    method = (f"ASSUMED split: the request puts most of the budget on {lead} but gives no figures, "
+              f"so {lead} gets {split[lead]:g}%")
+    if others:
+        method += "; the rest is split by cost per lead"
+        if unknown and known:
+            method += f" ({', '.join(unknown)} gets a {TEST_SHARE_PCT:g}% test share)"
+    return split, method
+
+
 def choose_split(
     args: BudgetArgs, costs: Mapping[str, CostPerLead]
 ) -> tuple[dict[str, float], str]:
     """Return percentages per platform and how they were decided."""
     if args.linkedin_pct is not None:
         given = {p: getattr(args, f"{p}_pct") for p in PLATFORMS}
+        if args.split_source == "blueprint":
+            top = max(given, key=given.get)
+            return given, (f"the blueprint's split: the request puts most of the budget on {top} "
+                           "and the blueprint gives it the largest share")
         return given, "percentages supplied in the request"
+    if args.lead_platform is not None:
+        return assumed_split(args, costs)
 
     chosen = [p for p in PLATFORMS if p in args.platforms]
     known = [p for p in chosen if costs[p].split_usd is not None]
@@ -312,8 +568,13 @@ def build_budget_tool(
             totals["posts"] += row["post"] == "yes"
 
         leads = round(sum(c["est_leads"] for c in channels.values()), 2)
+        source = ("assumed" if args.lead_platform is not None
+                  else (args.split_source or "request") if args.linkedin_pct is not None
+                  else "cost per lead")
         return {
             "split_method": method,
+            "split_source": source,     # request / blueprint / assumed / cost per lead
+            "split_used": {p: split[p] for p in PLATFORMS if p in args.platforms},
             "channels": channels,
             "total_est_leads": leads,
             "roi": build_roi(args, leads),

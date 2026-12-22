@@ -119,6 +119,9 @@ class RunMetrics(BaseModel):
     schedule_ok: bool | None = None
     queue_ok: bool | None = None
     research_ok: bool | None = None   # None: not a research scenario
+    # The scheduled spend puts the expected platform strictly first. None: the scenario sets no
+    # expect_top_platform (and records before Phase C).
+    split_follows_request: bool | None = None
     warnings_ok: bool | None = None   # None: no warning expected
     error_ok: bool
     revision_rounds: int = 0
@@ -144,7 +147,7 @@ class RunMetrics(BaseModel):
         levels = [a.cta_level for a in self.assets if a.cta_level is not None]
         self.cta_specificity = sum(level == 2 for level in levels) / len(levels) if levels else None
         run_checks = [self.platforms_ok, self.budget_ok, self.schedule_ok, self.queue_ok,
-                      self.research_ok, self.warnings_ok, self.error_ok]
+                      self.research_ok, self.warnings_ok, self.error_ok, self.split_follows_request]
         asset_checks = [getattr(a, k) for a in self.assets for k in
                         ("dims_ok", "char_limits_ok", "cta_ok", "format_ok", "citation_ok", "trap_ok", "brand_ok")]
         self.all_checks = all(c for c in run_checks + asset_checks if c is not None)
@@ -327,6 +330,30 @@ def check_budget(state: CampaignState, rows: list[dict[str, str]] | None, budget
         problems.append(f"schedule sums to ${cents / 100:,.2f}, budget ${expected / 100:,.2f} "
                         f"(off by {abs(cents - expected)} cents)")
     return problems
+
+
+def spend_shares(rows: list[dict[str, str]]) -> dict[str, float]:
+    """Percent of the scheduled spend per platform (integer cents, so rounding cannot tip it)."""
+    cents: dict[str, int] = {}
+    for row in rows:
+        try:
+            cents[row["platform"]] = cents.get(row["platform"], 0) + round(float(row["spend_usd"]) * 100)
+        except (KeyError, TypeError, ValueError):
+            continue
+    total = sum(cents.values())
+    return {p: c * 100 / total for p, c in cents.items()} if total else {}
+
+
+def check_split(rows: list[dict[str, str]] | None, top: Platform | str) -> list[str]:
+    """split_follows_request: `top` has the strictly largest share of the scheduled spend."""
+    if rows is None:
+        return ["schedule.csv is missing"]
+    top = str(getattr(top, "value", top))
+    shares = spend_shares(rows)
+    if shares and all(shares.get(top, 0.0) > v for p, v in shares.items() if p != top):
+        return []
+    shown = ", ".join(f"{p} {v:.1f}%" for p, v in sorted(shares.items())) or "no spend"
+    return [f"the request puts most of the budget on {top}, but the schedule spends {shown}"]
 
 
 def check_schedule(state: CampaignState, rows: list[dict[str, str]] | None, days: int,
@@ -604,11 +631,14 @@ def compute_metrics(run_dir: Path, scenario, *, start_date: date, error: str | N
         "schedule_ok": check_schedule(state, rows, days, scenario.expected_platforms),
         "queue_ok": check_queue(state, read_queue(run_dir / "publish_queue.db"), start_date, days),
     }
+    top = getattr(scenario, "expect_top_platform", None)
+    split = check_split(rows, top) if top is not None else None
     research = check_research(state) if scenario.research else None
     warnings = check_warnings(state, error, scenario.expect_warning) if scenario.expect_warning else None
     error_problems = ([f"expected error {expect!r}, but the run produced a campaign"] if expect
                       else ([] if state.done else ["the run did not finish (partial kit)"]))
     failures = [f"{k} run: {m}" for k, v in found.items() for m in v]
+    failures += [f"split_follows_request run: {m}" for m in split or []]
     failures += [f"research_ok run: {m}" for m in research or []]
     failures += [f"warnings_ok run: {m}" for m in warnings or []]
     failures += [f"error_ok run: {m}" for m in error_problems]
@@ -616,6 +646,7 @@ def compute_metrics(run_dir: Path, scenario, *, start_date: date, error: str | N
     return RunMetrics(
         finished=state.done, **{k: not v for k, v in found.items()},
         research_ok=None if research is None else not research,
+        split_follows_request=None if split is None else not split,
         warnings_ok=None if warnings is None else not warnings,
         error_ok=not error_problems, revision_rounds=state.revision_round,
         needs_review=len(state.needs_review), first_round_failed=first_round_failed(state),

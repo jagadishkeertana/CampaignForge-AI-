@@ -25,6 +25,8 @@ BANNER_SIZES: dict[str, tuple[int, int]] = {
     platform.value: (width, height) for platform, (_ratio, width, height) in PLATFORM_SPECS.items()
 }
 DEFAULT_BRAND_COLOR = "#3B82F6"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LOGO = Path("data/brand/logo.png")   # scripts/make_logo.py; setting CAMPAIGNFORGE_LOGO
 NO_TEXT_SUFFIX = " No text, letters, numbers, watermarks or logos in the image."
 MAX_RESPONSE_BYTES = 15_000_000
 FONT_CANDIDATES = ("arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf", "segoeuib.ttf")
@@ -279,6 +281,31 @@ def load_logo(path: Path) -> Image.Image:
         raise ValueError(f"logo {path} is not a readable image") from exc
 
 
+def resolve_logo(value: str | Path | None) -> Path | None:
+    """A logo setting as a path: as given, else relative to the project folder (so the default
+    works from any working directory). None or blank = no logo."""
+    if value is None or not str(value).strip():
+        return None
+    path = Path(str(value).strip())
+    if path.is_absolute() or path.exists():
+        return path
+    return PROJECT_ROOT / path
+
+
+def logo_or_warning(path: Path | None) -> tuple[Path | None, str | None]:
+    """(path, None) for a usable logo; (None, warning) for a missing or unreadable one, so a
+    bad logo setting costs the watermark, not the run (Phase C fix 9)."""
+    if path is None:
+        return None, None
+    if not Path(path).is_file():
+        return None, f"Logo {Path(path).as_posix()} not found; banners have no logo watermark (CAMPAIGNFORGE_LOGO)."
+    try:
+        load_logo(Path(path))
+    except ValueError:
+        return None, f"Logo {Path(path).as_posix()} is not a readable image; banners have no logo watermark."
+    return Path(path), None
+
+
 def compose(background: Image.Image, args: BannerArgs, logo: Image.Image | None):
     width, height = background.size
     margin = round(min(width, height) * 0.06)
@@ -389,6 +416,7 @@ def build_banner_tool(
             "width_px": size[0],
             "height_px": size[1],
             "background_source": source,
+            "logo_applied": logo is not None,   # the watermark is on this banner
         }
 
     return Tool(

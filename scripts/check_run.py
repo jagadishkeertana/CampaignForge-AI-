@@ -17,6 +17,11 @@ from pathlib import Path
 
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from campaignforge.studio.critic import headline_key, split_problems   # noqa: E402  the critic's own rules
+from campaignforge.studio.rubric import cta_level         # noqa: E402
+from campaignforge.tools.budget import stated_split       # noqa: E402
+
 SIZES = {"linkedin": (1200, 628), "instagram": (1080, 1080), "youtube": (1280, 720)}
 TOPICS = ("Competitors", "Audience pain points", "Platform trends")
 CITATION = re.compile(r"\[[^\[\]\n]+, Page \d+\]")
@@ -40,6 +45,13 @@ def check(folder: Path) -> list[tuple[str, str, str]]:
     heads = [b["headline"] for b in briefs]
     add(all(len(h.split()) >= 3 for h in heads) and len(set(heads)) == len(heads),
         "headlines: 3+ words and all different", " | ".join(heads), "WARN")
+    ctas = {b["platform"]: b["cta"] for b in briefs}
+    generic = [f"{p}: generic {c!r}" for p, c in ctas.items() if cta_level(c) < 2]   # "Book a demo", "Learn more"
+    keys = [headline_key(c) for c in ctas.values()]
+    repeated = [f"{p}: {c!r} is used on more than one platform" for p, c in ctas.items()
+                if keys.count(headline_key(c)) > 1]
+    add(not generic and not repeated, "CTAs: specific and all different",
+        "; ".join(generic + repeated) or " | ".join(ctas.values()))
 
     script = (s.get("deliverables", {}).get("youtube") or {}).get("script", [])
     if script:
@@ -67,6 +79,8 @@ def check(folder: Path) -> list[tuple[str, str, str]]:
     budget, days = s["blueprint"]["total_budget_usd"], s["blueprint"]["duration_days"]
     add(abs(spend - budget) < 0.005, "budget: daily spend adds up exactly", f"${spend:,.2f} of ${budget:,.2f}")
     add({int(r["day"]) for r in plan} == set(range(1, days + 1)), f"schedule covers days 1-{days}")
+    follows, detail = budget_follows_request(s, plan)
+    add(follows, "budget follows the request", detail)
 
     with zipfile.ZipFile(folder / "kit.zip") as kit:
         names = kit.namelist()
@@ -75,10 +89,39 @@ def check(folder: Path) -> list[tuple[str, str, str]]:
             found = [n for n in names if n.startswith(f"banners/{b['platform']}_")]
             size = Image.open(io.BytesIO(kit.read(found[0]))).size if found else None
             add(size == SIZES[b["platform"]], f"{b['platform']}: banner size", f"{size}")
+    logos = s.get("banner_logos")   # recorded since Phase C; older runs have none
+    for b in briefs:
+        if logos is None:
+            add(False, f"{b['platform']}: banner has logo watermark", "not recorded (run made before this check)", "WARN")
+        else:
+            reason = next((w for w in s.get("warnings", []) if w.startswith("Logo ")), "no logo set")
+            add(bool(logos.get(b["platform"])), f"{b['platform']}: banner has logo watermark",
+                "" if logos.get(b["platform"]) else reason)
     fallback = [w for w in s.get("warnings", []) if "placeholder" in w]
     add(not fallback, "banners use real FLUX images", f"{len(fallback)} placeholder warning(s)", "WARN")
     add(len(s.get("queued_post_ids", [])) > 0, "posts queued for approval", f"{len(s.get('queued_post_ids', []))} post(s)")
     return rows
+
+
+def budget_follows_request(s: dict, plan: list[dict]) -> tuple[bool, str]:
+    """(ok, detail): the split the saved request states (tools/budget.stated_split, with the
+    blueprint's split_quote) against the schedule, by the critic's rule (studio/critic.
+    split_problems): shares within 0.5 points of the split used, the named platform largest.
+    PASS when the request states no split."""
+    bp = s.get("blueprint") or {}
+    platforms = [b["platform"] for b in bp.get("creative_briefs", [])]
+    stated = stated_split((s.get("config") or {}).get("request", ""), platforms, quote=bp.get("split_quote", ""))
+    cents: dict[str, int] = {}
+    for r in plan:
+        cents[r["platform"]] = cents.get(r["platform"], 0) + round(float(r["spend_usd"]) * 100)
+    total = sum(cents.values()) or 1
+    shares = ", ".join(f"{p} {c * 100 / total:.1f}%" for p, c in sorted(cents.items(), key=lambda kv: -kv[1]))
+    if stated is None:
+        return True, f"the request states no split; schedule {shares}"
+    lead = stated.platform or max(stated.pcts or {}, key=(stated.pcts or {}).get)
+    said = f"request: {stated.phrase!r}; {lead} gets {cents.get(lead, 0) * 100 / total:.1f}% ({shares})"
+    problems = split_problems(stated, cents, s.get("budget"))
+    return not problems, said + ("; " + "; ".join(problems) if problems else "")
 
 
 def main(argv: list[str]) -> int:

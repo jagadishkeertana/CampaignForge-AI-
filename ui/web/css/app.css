@@ -228,6 +228,7 @@ a.campaign__title::after { content: ""; position: absolute; inset: 0; }
 mark { background: color-mix(in oklab, var(--color-accent) 38%, transparent); color: inherit; border-radius: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .score { display: grid; gap: var(--space-xs); padding-inline: var(--space-2xs); font-size: var(--text-sm); }
 .score h3 { margin-top: var(--space-sm); font-size: var(--text-sm); }
+.assumed { margin-top: var(--space-md); margin-bottom: var(--space-2xs); font-size: var(--text-sm); }
 .score ul { display: grid; gap: var(--space-xs); color: var(--color-muted); overflow-wrap: anywhere; }
 .rubric > div { display: flex; justify-content: space-between; gap: var(--space-md); padding-block: var(--space-2xs); border-top: 1px solid var(--color-rule); }
 .rubric dd { white-space: nowrap; font-variant-numeric: tabular-nums; }

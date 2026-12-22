@@ -55,6 +55,9 @@ class GoldenScenario(BaseModel):
     # times in the past, so pin one only for a run you will do before that date.
     start_date: date | None = None
     expected_platforms: list[Platform] = Field(default_factory=list)
+    # The platform the request puts most of the budget on: its scheduled spend must be the
+    # strictly largest (metric split_follows_request). None = the request states no split.
+    expect_top_platform: Platform | None = None
     brand_rules: list[str] = Field(default_factory=list)
     research: bool = False
     must_not_contain: list[str] = Field(default_factory=list)
@@ -84,6 +87,8 @@ class GoldenScenario(BaseModel):
             raise ValueError("expected_platforms is required unless expect_error is set")
         if (self.budget_usd is None or self.days is None) and self.category != "input_edge":
             raise ValueError("budget_usd and days are required except for input_edge scenarios")
+        if self.expect_top_platform is not None and self.expect_top_platform not in self.expected_platforms:
+            raise ValueError("expect_top_platform must be one of expected_platforms")
         for statement in self.brand_rules:
             rules_from_statement(statement)  # raises on an unreadable rule
         return self

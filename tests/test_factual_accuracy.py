@@ -28,16 +28,17 @@ FACT_PRICE = "The Team plan costs 49 US dollars per user per month. [Product Fac
 FACT_NO = "Zentrova Flow does not offer an on-premise deployment. [Product Fact Sheet, Page 1]"
 CITED = [FACT_PRODUCT, FACT_PRICE]
 
-# t5's published copy (outputs\t5\state.json), cited lines unchanged
+# t5's published copy (outputs\t5\state.json), cited lines unchanged. The CTAs differ per platform
+# (t5 had "Book a demo" three times): a shared CTA now fails on its own (Phase C fix 10).
 T5_BRIEFS = {
     "linkedin": {"headline": "Inefficient workflows slow marketing growth.", "cta": "Book a demo",
                  "primary_text": "Leaders choose structured paths for scaling.\n\n" + "\n".join(CITED),
                  "visual_prompt": "An empty modern minimalist wooden desk in a quiet office with soft natural lighting."},
-    "instagram": {"headline": "Scaling high quality production", "cta": "Book a demo",
+    "instagram": {"headline": "Scaling high quality production", "cta": "Book a demo for your team",
                   "primary_text": "Scattered files create daily confusion.\nStructured workflows bring clarity back.\n\n"
                                   + "\n".join(CITED),
                   "visual_prompt": "Close-up of a professional sound mixing console in a recording studio."},
-    "youtube": {"headline": "Audio workflows", "cta": "Book a demo",
+    "youtube": {"headline": "Audio workflows", "cta": "Book a process demo",
                 "primary_text": "Hook (first 5 seconds): Marketing leaders scaling high quality production face daily friction.\n\n"
                                 "Manual tasks slow down creative output.\n\n" + "\n".join(CITED),
                 "visual_prompt": "A modern broadcast studio with an acoustic wall panel and audio equipment."},

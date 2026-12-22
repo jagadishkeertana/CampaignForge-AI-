@@ -147,6 +147,22 @@ class CampaignBlueprint(BaseModel):
             "(budget, duration, audience, ...). Empty list if nothing was assumed."
         ),
     )
+    # Phase C fix 8b. The model's reading of the request; code checks the quote against the
+    # request (tools/budget.detect_split) and never trusts split_stated alone.
+    split_stated: bool = Field(
+        default=False,
+        description=(
+            "true only if the user states how to divide the budget between platforms "
+            "(percentages, or which platform gets most of it); false for a neutral request."
+        ),
+    )
+    split_quote: str = Field(
+        default="", max_length=400,
+        description=(
+            "The request's exact words that state the budget split, copied unchanged; "
+            "empty when split_stated is false."
+        ),
+    )
 
     @model_validator(mode="after")
     def _briefs_match_funded_platforms(self) -> "CampaignBlueprint":

@@ -5,6 +5,7 @@
   "budget_usd": 8000,
   "days": 14,
   "start_date": null,
+  "expect_top_platform": "youtube",
   "expected_platforms": [
     "youtube",
     "linkedin"

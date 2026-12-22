@@ -13,6 +13,7 @@ from time import sleep as _sleep
 from typing import Any
 
 from campaignforge.blueprint_generator import generate_blueprint
+from campaignforge.campaign_terms import decide_terms, settle
 from campaignforge.llm.base import LLMError
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tool_types import ToolCall
@@ -21,7 +22,7 @@ from campaignforge.rag.pipeline import BrandGrounder, Grounding
 from campaignforge.schemas.blueprint import CampaignBlueprint
 from campaignforge.tool_agent import run_agent
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, ImageProvider, build_banner_tool
-from campaignforge.tools.budget import build_budget_tool
+from campaignforge.tools.budget import build_budget_tool, detect_split, split_for_request
 from campaignforge.tools.publisher import PublishQueue, build_publish_tool, default_queue, utc_now
 from campaignforge.tools.registry import ToolRegistry, discard
 from campaignforge.tools.search import Searcher, build_search_tool, clean_results, ddgs_search
@@ -670,6 +671,15 @@ def _post_args(brief, when: datetime, banner: str | None) -> dict[str, Any]:
     return args
 
 
+# Phase C fix 8: the deck says which source decided the split.
+SPLIT_SOURCES = {
+    "request": "the request (the percentages it states)",
+    "blueprint": "the blueprint (it gives the platform the request names the largest share)",
+    "assumed": "ASSUMED (the request names the main platform but gives no figures)",
+    "cost per lead": "cost per lead (the request states no split)",
+}
+
+
 def render_copy_deck(
     blueprint, budget: dict[str, Any], banners, posts, notes, warnings, generated: str,
     grounding: Grounding | None = None,
@@ -690,6 +700,7 @@ def render_copy_deck(
         f"- Pain points: {'; '.join(audience.pain_points)}",
         "",
         "## Budget split (estimates)",
+        f"Split decided by: {SPLIT_SOURCES.get(budget.get('split_source', 'cost per lead'), budget.get('split_source'))}",
         f"Split method: {budget['split_method']}",
         f"(The blueprint suggested LinkedIn {split.linkedin_pct:g}% / Instagram "
         f"{split.instagram_pct:g}% / YouTube {split.youtube_pct:g}%; the allocator's split "
@@ -769,9 +780,21 @@ def build_registry(output_dir: Path, image_provider: ImageProvider | None,
     return registry
 
 
+def campaign_terms_for(request: str, budget_usd: float | None, duration_days: int | None,
+                       context: list[str] = ()):
+    """campaign_terms.decide_terms, before any LLM call, with its refusal as a CampaignError."""
+    try:
+        return decide_terms(request, budget_usd=budget_usd, duration_days=duration_days, context=list(context))
+    except ValueError as exc:
+        raise CampaignError(str(exc)) from exc
+
+
 def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | None = None,
-                    duration_days: int | None = None, context: list[str] = ()) -> CampaignBlueprint:
-    """1. The blueprint (structured output from the model), with the caller's overrides.
+                    duration_days: int | None = None, context: list[str] = (),
+                    warnings: list[str] | None = None) -> CampaignBlueprint:
+    """1. The blueprint (structured output from the model). Its budget and duration are decided by
+    code (campaign_terms): the caller's, else the request's, else the defaults, never the model's
+    invention. `warnings`, when given, collects what was defaulted, corrected or overridden.
 
     Overrides are checked before the LLM call and re-validated after it (model_copy would skip
     validation: `--days 120` once reached the copy stage as a 120-day blueprint)."""
@@ -781,14 +804,11 @@ def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | 
         raise CampaignError(f"--budget must be a finite number of US dollars (got {budget_usd:g}).")
     if budget_usd is not None and not budget_usd > 0:
         raise CampaignError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
+    terms = campaign_terms_for(request, budget_usd, duration_days, context)
     blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
-    update: dict[str, Any] = {}
-    if budget_usd is not None:
-        update["total_budget_usd"] = float(budget_usd)
-    if duration_days is not None:
-        update["duration_days"] = duration_days
-    if update:
-        blueprint = type(blueprint).model_validate({**blueprint.model_dump(), **update})
+    blueprint, found = settle(blueprint, terms)
+    if warnings is not None:
+        warnings += found
     if not list(blueprint.creative_briefs):
         raise CampaignError("the blueprint has no creative briefs")
     return blueprint
@@ -842,9 +862,47 @@ def stage_research(client: ToolLLMClient, blueprint: CampaignBlueprint, request:
     return notes, warnings
 
 
-def stage_schedule(registry: ToolRegistry, blueprint: CampaignBlueprint,
+def blueprint_pcts(blueprint: CampaignBlueprint) -> dict[str, float]:
+    split = blueprint.channel_split
+    return {"linkedin": split.linkedin_pct, "instagram": split.instagram_pct, "youtube": split.youtube_pct}
+
+
+PLATFORM_NAMES = {"linkedin": "LinkedIn", "instagram": "Instagram", "youtube": "YouTube"}
+UNASKED_SPLIT_PCT = 60.0   # a blueprint share at or above this, with no split stated, is pointed out
+UNASKED_SPLIT_WARNING = ("The blueprint suggests {platform} {pct:g}% but the request states no split; "
+                         "the cost-per-lead allocator was used.")
+
+
+def split_decision(request: str | None, blueprint: CampaignBlueprint) -> tuple[dict[str, Any], list[str]]:
+    """(allocate_budget arguments, run warnings) for the split the request states (Phase C fix 8
+    and 8b): the request's own words, the blueprint's split_quote once verified against them,
+    and the regex fallback (tools/budget.detect_split). No stated split -> no arguments, which
+    leaves the cost-per-lead allocator exactly as before, plus a warning when the blueprint
+    gave one platform UNASKED_SPLIT_PCT or more."""
+    if not request:
+        return {}, []
+    platforms = [_name(b.platform) for b in blueprint.creative_briefs]
+    stated, notes = detect_split(request, platforms, quote=blueprint.split_quote, flagged=blueprint.split_stated)
+    if stated is None and len(platforms) >= 2:
+        pcts = blueprint_pcts(blueprint)
+        top = max(platforms, key=lambda p: pcts.get(p, 0.0))
+        if pcts.get(top, 0.0) >= UNASKED_SPLIT_PCT:
+            notes.append(UNASKED_SPLIT_WARNING.format(platform=PLATFORM_NAMES.get(top, top), pct=pcts[top]))
+    choice = split_for_request(stated, blueprint_pcts(blueprint), platforms)
+    return choice.budget_args(), notes
+
+
+def budget_split_args(request: str | None, blueprint: CampaignBlueprint) -> dict[str, Any]:
+    """allocate_budget arguments only (split_decision without its warnings)."""
+    return split_decision(request, blueprint)[0]
+
+
+def stage_schedule(registry: ToolRegistry, blueprint: CampaignBlueprint, request: str | None = None,
                    ) -> tuple[dict[str, Any], Path, dict[str, list[int]]]:
-    """3. Budget allocation and schedule.csv. Returns (budget data, schedule path, posting days)."""
+    """3. Budget allocation and schedule.csv. Returns (budget data, schedule path, posting days).
+    With `request`, a split the request states is followed (split_decision); its warnings are in
+    the budget data under "split_notes"."""
+    split_args, notes = split_decision(request, blueprint)
     budget = registry.execute(
         ToolCall(
             name="allocate_budget",
@@ -852,18 +910,20 @@ def stage_schedule(registry: ToolRegistry, blueprint: CampaignBlueprint,
                 "total_budget_usd": blueprint.total_budget_usd,
                 "duration_days": blueprint.duration_days,
                 "platforms": [_name(b.platform) for b in blueprint.creative_briefs],
+                **split_args,
             },
         )
     )
     if not budget.ok:
         raise CampaignError(f"budget step failed: {budget.error}")
     schedule_csv = Path(budget.data["schedule_csv"])
-    return budget.data, schedule_csv, _posting_days(schedule_csv)
+    return {**budget.data, "split_notes": notes}, schedule_csv, _posting_days(schedule_csv)
 
 
 def stage_banners(registry: ToolRegistry, blueprint: CampaignBlueprint, brand_color: str,
-                  ) -> tuple[dict[str, str], list[str]]:
-    """4. Banners: one failure must not stop the others. Returns (platform -> path, warnings)."""
+                  logos: dict[str, bool] | None = None) -> tuple[dict[str, str], list[str]]:
+    """4. Banners: one failure must not stop the others. Returns (platform -> path, warnings).
+    `logos`, when given, is filled with platform -> whether the logo watermark was applied."""
     banners: dict[str, str] = {}
     warnings: list[str] = []
     for brief in blueprint.creative_briefs:
@@ -884,6 +944,8 @@ def stage_banners(registry: ToolRegistry, blueprint: CampaignBlueprint, brand_co
             warnings.append(f"{name} banner failed: {result.error}")
             continue
         banners[name] = result.data["path"]
+        if logos is not None:
+            logos[name] = bool(result.data.get("logo_applied"))
         if result.data["background_source"] != "flux":
             warnings.append(f"{name} banner uses a {result.data['background_source']} background")
     return banners, warnings
@@ -952,7 +1014,7 @@ def run_campaign(
     tz = tz or now().astimezone().tzinfo
 
     blueprint = stage_blueprint(client, request, budget_usd=budget_usd,
-                                duration_days=duration_days, context=context)
+                                duration_days=duration_days, context=context, warnings=warnings)
     blueprint, grounding, brand_color, found = stage_copy(
         grounder, client, blueprint, request, brand_color, context)
     warnings += found
@@ -961,7 +1023,8 @@ def run_campaign(
 
     # the tools, run directly: these steps are deterministic, so no model is needed
     registry = build_registry(output_dir, image_provider, logo_path, queue)
-    budget, schedule_csv, posting_days = stage_schedule(registry, blueprint)
+    budget, schedule_csv, posting_days = stage_schedule(registry, blueprint, request)
+    warnings += budget.get("split_notes", [])
     banners, found = stage_banners(registry, blueprint, brand_color)
     warnings += found
     base_day = start_date or (now().astimezone(tz).date() + timedelta(days=1))

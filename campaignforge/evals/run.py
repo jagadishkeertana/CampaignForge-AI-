@@ -419,6 +419,9 @@ class LiveExecutor:
     docs_dir: Path = DOCS_DIR
     rag_index: Path = Path("outputs/rag/index.npz")
     echo: Callable[[str], None] = print
+    # Banners get the logo watermark as in the API (Phase C fix 9). Fixed, not read from .env,
+    # so a benchmark run does not depend on a local setting; a missing logo is a run warning.
+    logo_path: Path | None = Path("data/brand/logo.png")   # tools/banner.DEFAULT_LOGO
 
     def __post_init__(self) -> None:
         from campaignforge.config import get_settings
@@ -444,7 +447,7 @@ class LiveExecutor:
         from campaignforge.studio.graph import StudioDeps, run_studio
         from campaignforge.studio.preflight import PreflightError, check_options, check_request
         from campaignforge.studio.state import RunConfig
-        from campaignforge.tools.banner import PlaceholderImageProvider
+        from campaignforge.tools.banner import PlaceholderImageProvider, resolve_logo
 
         started = datetime.now(timezone.utc)
         start = effective_start(scenario, started)
@@ -466,7 +469,8 @@ class LiveExecutor:
             grounder = BrandGrounder(self.rag_index, self.embedder, docs_dir=self.docs_dir, memory=memory,
                                      copy_mode="cited")
             deps = StudioDeps(client=client, grounder=grounder, image_provider=PlaceholderImageProvider(),
-                              memory=memory, start_date=start, tz=timezone.utc)
+                              memory=memory, start_date=start, tz=timezone.utc,
+                              logo_path=resolve_logo(self.logo_path))
             try:
                 state = run_studio(config, deps)
             except PreflightError as exc:

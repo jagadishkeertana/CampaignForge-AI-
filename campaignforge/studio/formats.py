@@ -44,7 +44,7 @@ FORMAT_GUIDANCE: dict[Platform, str] = {
 COPY_GUIDANCE = (
     "Copy quality: the headline is 3 to 8 words and names one concrete problem or situation this audience "
     "knows. It is never a bare topic (\"Operations leadership\") or a channel instruction (\"Watch now\", "
-    "\"Read more\"). Each platform gets a different headline. Hook and body speak to the reader as \"you\" or "
+    "\"Read more\"). Each platform gets a different headline and a different call to action. Hook and body speak to the reader as \"you\" or "
     "\"your team\" about a specific moment in their working day; avoid empty truths such as \"Workflows require "
     "clear steps.\" Useful headline shapes, to fill with this audience's own problem: a question about a "
     "tedious task they still do by hand; an instruction to stop one specific annoyance; a question about "

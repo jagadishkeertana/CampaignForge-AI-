@@ -58,8 +58,9 @@ with st.form("campaign"):
         "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
         height=100)
     c1, c2, c3 = st.columns(3)
-    budget = c1.text_input("Budget (USD, optional)", placeholder="e.g. 4000")
-    days = c2.number_input("Days (0 = let the planner decide)", min_value=0, max_value=90, value=0)
+    budget = c1.text_input("Budget (USD, optional)", placeholder="Blank = amount in your request, else $5,000",
+                           help="Blank = amount in your request, else \\$5,000")   # the box may cut the placeholder
+    days = c2.number_input("Days (0 = length in your request, else 14)", min_value=0, max_value=90, value=0)
     max_rounds = c3.slider("Max revision rounds", 0, 3, 2)
     platforms = st.multiselect("Platforms (optional; empty = from the request)",
                                ["LinkedIn", "Instagram", "YouTube"])
@@ -187,6 +188,8 @@ if job["schedule"]:
         totals[r["platform"]] = totals.get(r["platform"], 0) + r["spend_usd"]
     for col, (name, total) in zip(st.columns(len(totals) + 1), [*totals.items(), ("total", sum(totals.values()))]):
         col.metric(names.get(name, "Total budget"), f"${total:,.2f}")
+    for note in job.get("assumptions", []):   # under the budget: what was not in the request
+        st.caption("Assumption: " + note.replace("$", "\\$"))
     with st.expander("Day-by-day plan"):
         st.dataframe(rows, hide_index=True, width="stretch")
     if not running:

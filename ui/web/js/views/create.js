@@ -12,8 +12,8 @@ const PLATFORMS = [
 ];
 const HINT = {
   request: 'Name the product, the audience and the goal.',
-  budget: 'In US dollars. Leave empty to let the planner choose.',
-  days: 'From 1 to 90. Leave empty to let the planner choose.',
+  budget: 'In US dollars. Blank = amount in your request, else $5,000.',
+  days: 'From 1 to 90. Blank = length in your request, else 14 days.',
 };
 // Kept while the page is open, so looking at another campaign does not lose a half-written brief.
 const draft = { request: '', platforms: [], budget: '', days: '', max_rounds: '2', research: true };
@@ -29,7 +29,7 @@ export function createView() {
     request: h('textarea', { id: 'request', name: 'request', rows: 5, 'aria-required': 'true', autocomplete: 'off',
       'aria-describedby': 'request-help', value: draft.request }),
     budget: h('input', { id: 'budget', name: 'budget', type: 'text', inputmode: 'decimal', autocomplete: 'off',
-      placeholder: '4000', 'aria-describedby': 'budget-help', value: draft.budget }),
+      placeholder: 'Blank = amount in your request, else $5,000', 'aria-describedby': 'budget-help', value: draft.budget }),
     days: h('input', { id: 'days', name: 'days', type: 'number', min: 1, max: 90, step: 1, inputmode: 'numeric',
       autocomplete: 'off', placeholder: '14', 'aria-describedby': 'days-help', value: draft.days }),
   };
@@ -52,12 +52,11 @@ export function createView() {
   const shown = new Map();
   function summarise() {
     const budget = draft.budget.trim();
-    const open = 'From your brief, or chosen by the planner';
     counter.textContent = `${lengthOf(draft.request.trim())} / ${MAX_CHARS}`;
     const rows = [
       ['Platforms', draft.platforms.length ? draft.platforms.join(', ') : 'Taken from your brief'],
-      ['Budget', budget ? `${/^\d/.test(budget) ? '$' : ''}${budget}` : open],
-      ['Length', draft.days ? `${draft.days} day${draft.days === '1' ? '' : 's'}` : open],
+      ['Budget', budget ? `${/^\d/.test(budget) ? '$' : ''}${budget}` : 'From your brief, else $5,000'],
+      ['Length', draft.days ? `${draft.days} day${draft.days === '1' ? '' : 's'}` : 'From your brief, else 14 days'],
       ['Revisions', draft.max_rounds === '0' ? 'None, first draft only' : `Up to ${draft.max_rounds}`],
       ['Web research', draft.research ? 'On' : 'Off'],
     ];

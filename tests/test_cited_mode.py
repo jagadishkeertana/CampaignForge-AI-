@@ -176,7 +176,8 @@ def test_platform_left_with_no_usable_lines(tmp_path, brand):
     result, report, deck, posts = run(tmp_path, brand, model)  # never crashes
     linkedin = {b.platform.value: b for b in result.blueprint.creative_briefs}["linkedin"]
     assert linkedin.headline == SAFE_HEADLINE and linkedin.primary_text.startswith(SAFE_BODY)
-    assert linkedin.cta == "Book a demo"  # the brand's preferred call to action
+    # Phase C fix 10: a specific version of the brand's preferred "Book a demo", never the bare one
+    assert linkedin.cta == "Book a workflow demo"
     assert any(w.startswith("linkedin: no written line passed the copy checks") for w in result.warnings)
     for text in ("Customers love", "Rated highly", "favourite", "Most leaders", "Get it free", BAD_PRICE):
         assert text not in posts and text not in approved_part(deck)

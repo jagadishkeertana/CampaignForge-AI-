@@ -14,6 +14,7 @@ Design notes
   and the CLI tools (review, revise) work on an API run's folder.
 * Jobs live in memory: restarting the API forgets them (their folders stay on disk).
 * Banner backgrounds: CAMPAIGNFORGE_IMAGES=placeholder (default) or flux (Cloudflare keys in .env).
+* Logo watermark: CAMPAIGNFORGE_LOGO (default data/brand/logo.png); missing = a run warning.
 * create_app(build_deps=...) lets tests inject fake LLMs; the default mirrors the studio CLI.
 
 Run locally:  .venv\\Scripts\\python -m uvicorn campaignforge.api.app:app --port 8000
@@ -151,7 +152,7 @@ def job_view(job: Job) -> dict[str, Any]:
         "current_agent": current_agent(job), "error": error, "incomplete": job.incomplete,
         "events": [], "errors": [], "warnings": [], "notices": list(job.notes),
         "revision_round": 0, "max_rounds": None, "platforms": [], "kit_ready": False,
-        "research_notes": "", "research_gaps": [], "schedule": [], "queued_posts": 0,
+        "research_notes": "", "research_gaps": [], "schedule": [], "queued_posts": 0, "assumptions": [],
     }
     if s is None:
         return view
@@ -162,6 +163,7 @@ def job_view(job: Job) -> dict[str, Any]:
         research_notes=s.research_notes, schedule=schedule_rows(s.schedule_csv),
         research_gaps=[{"topic": t, "reason": r} for t, r in s.research_gaps.items()],
         queued_posts=len(s.queued_post_ids),
+        assumptions=list(s.blueprint.assumptions) if s.blueprint is not None else [],
         revision_round=s.revision_round, max_rounds=s.config.max_revision_rounds,
         kit_ready=status in ("done", "partial") and s.kit_zip is not None and Path(s.kit_zip).is_file())
     platforms = [b.platform for b in s.blueprint.creative_briefs] if s.blueprint is not None else []
@@ -212,6 +214,7 @@ def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> 
         from campaignforge.memory.long_term import BrandMemory
         from campaignforge.rag.pipeline import BrandGrounder
         from campaignforge.run_campaign import image_provider
+        from campaignforge.tools.banner import resolve_logo
         from campaignforge.tools.search import searcher_from_settings
 
         # The process environment (Docker) wins; otherwise the value in .env, like every other setting.
@@ -225,9 +228,10 @@ def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> 
         memory = BrandMemory(memory_path)
         grounder = BrandGrounder(rag_index, build_embedder(settings, provider), docs_dir=docs_dir,
                                  memory=memory, copy_mode=config.copy_mode)
+        logo = os.environ.get("CAMPAIGNFORGE_LOGO") or settings.campaignforge_logo
         return StudioDeps(client=client, grounder=grounder, memory=memory,
                           image_provider=image_provider(images, settings),
-                          searcher=searcher_from_settings(settings))
+                          searcher=searcher_from_settings(settings), logo_path=resolve_logo(logo))
     return build
 
 

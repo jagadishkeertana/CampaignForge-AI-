@@ -32,8 +32,8 @@ from campaignforge.llm.tool_types import ToolCall
 from campaignforge.memory.long_term import BrandMemory
 from campaignforge.memory.parse import parse_statement
 from campaignforge.memory.short_term import ConversationMemory
-from campaignforge.orchestrator import (CampaignError, _post_args, _write_text, render_copy_deck,
-                                        write_report)
+from campaignforge.orchestrator import (CampaignError, _post_args, _write_text, budget_split_args,
+                                        render_copy_deck, write_report)
 from campaignforge.rag.errors import RagError
 from campaignforge.rag.pipeline import BrandGrounder, Grounding, PlatformGrounding
 from campaignforge.schemas.blueprint import CampaignBlueprint
@@ -195,6 +195,7 @@ def revise_campaign(
         if grounder is None:
             raise CampaignError("copy changes need brand grounding (Pillar 3)")
         grounder._tone_overrides = dict(conversation.state.tone)
+        grounder.kept_ctas = tuple(b.cta for p, b in old.items() if p not in plan.platforms)
         context = conversation.context() + [f"Change request for {', '.join(plan.platforms)}: {instruction}"]
         try:
             revised, grounding = grounder.ground(client, _sub_blueprint(blueprint, plan.platforms),
@@ -295,7 +296,7 @@ def revise_campaign(
     # files: deck, blueprint, report (budget is recomputed; it is deterministic)
     budget = registry.execute(ToolCall(name="allocate_budget", args={
         "total_budget_usd": blueprint.total_budget_usd, "duration_days": blueprint.duration_days,
-        "platforms": platforms_now}))
+        "platforms": platforms_now, **budget_split_args(ref.request, blueprint)}))
     if not budget.ok:
         raise CampaignError(f"budget step failed: {budget.error}")
     all_banners = {p: _display(banners.get(p) or _existing_banner(queue, ref.post_ids, p, posts) or "")

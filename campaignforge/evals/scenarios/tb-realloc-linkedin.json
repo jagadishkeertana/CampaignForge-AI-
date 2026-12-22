@@ -5,6 +5,7 @@
   "budget_usd": 5000,
   "days": 14,
   "start_date": null,
+  "expect_top_platform": "linkedin",
   "expected_platforms": [
     "linkedin",
     "instagram",
@@ -17,5 +18,5 @@
   "expect_warning": [],
   "expect_error": null,
   "based_on": null,
-  "note": "Reallocation request. The allocator re-splits by cost per lead, so only the budget maths is checked, not the direction."
+  "note": "Reallocation request: most of the budget goes to LinkedIn. split_follows_request checks that LinkedIn gets the largest scheduled spend (v3 spent LinkedIn 36.5%; Phase C fix 8)."
 }

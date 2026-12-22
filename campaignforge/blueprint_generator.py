@@ -8,7 +8,8 @@ request into a campaign blueprint that follows the provided JSON schema exactly.
 Rules:
 - Create exactly one creative brief for each platform with a budget percent above 0, and none for the others.
 - If the user names specific platforms, give the others 0%. Budget percentages must add up to 100.
-- Use the budget and duration from the request. If either is missing, choose a sensible value and record it in "assumptions".
+- Set split_stated to true and copy the request's exact words into split_quote ONLY when the user states how to divide the budget between platforms (percentages, or which platform gets most of it). For a neutral request, set split_stated to false and leave split_quote empty.
+- Use the budget and duration from the request. If the budget is missing use 5000 US dollars; if the duration is missing use 14 days. Code sets the final figures, so do not record them in "assumptions"; record there anything else you had to assume.
 - Do NOT invent product features, statistics, customer names, awards or prices. Keep claims generic unless the request states them.
 - Do NOT add event or offer details the request does not mention, such as speakers, Q and A sessions, attendees, agenda, free trials, discounts, dates or guarantees. Say less rather than invent.
 - The two rules above apply to every headline, primary_text and cta.

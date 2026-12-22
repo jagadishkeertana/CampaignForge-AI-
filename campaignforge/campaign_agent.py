@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from campaignforge.blueprint_generator import generate_blueprint
+from campaignforge.campaign_terms import settle
 from campaignforge.llm.base import LLMError
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.llm.tool_types import ToolCall
@@ -29,7 +30,9 @@ from campaignforge.orchestrator import (
     _posting_days,
     _write_text,
     apply_grounding,
+    campaign_terms_for,
     render_copy_deck,
+    split_decision,
     write_report,
 )
 from campaignforge.rag.pipeline import BrandGrounder
@@ -87,6 +90,8 @@ class RunState:
     calls: Counter = field(default_factory=Counter)
     limits_on: bool = True  # call caps apply to the model, not to the fallback
     brand_rules: list[str] = field(default_factory=list)  # "rule [Doc, Page X]"
+    request: str = ""  # the user's request: a split it states is followed (Phase C fix 8)
+    split_notes: list[str] = field(default_factory=list)  # split_decision's warnings
 
     def count(self, key: str, limit: int) -> None:
         if not self.limits_on:
@@ -115,11 +120,23 @@ def guard_budget(tool: Tool, st: RunState) -> Tool:
 
     def handler(args):
         st.count("allocate_budget", 2)
-        given = [f for f in ("linkedin_pct", "instagram_pct", "youtube_pct",
-                             "conversion_rate_pct", "value_per_lead_usd")
-                 if getattr(args, f) is not None]
+        given = [f for f in ("conversion_rate_pct", "value_per_lead_usd") if getattr(args, f) is not None]
         if given:
             raise ToolError(f"do not set {', '.join(given)}: the user gave no such figure; omit them")
+        # The split: code decides it from the request (orchestrator.budget_split_args), the same
+        # rule as the studio. Percentages the model sets must be that split; none = filled in.
+        split, st.split_notes = split_decision(st.request, st.blueprint)
+        pct_fields = ("linkedin_pct", "instagram_pct", "youtube_pct")
+        model_pcts = {f: getattr(args, f) for f in pct_fields if getattr(args, f) is not None}
+        if model_pcts:
+            wanted = {f: split[f] for f in pct_fields if f in split}
+            if not wanted:
+                raise ToolError(f"do not set {', '.join(model_pcts)}: the request states no split; omit them")
+            if any(abs(model_pcts.get(f, -1) - wanted[f]) > 0.5 for f in pct_fields):
+                shown = ", ".join(f"{f}={wanted[f]:g}" for f in pct_fields)
+                raise ToolError(f"the split follows the request: use {shown}, or omit the percentages")
+        args = args.model_copy(update={**dict.fromkeys(pct_fields), "split_source": None,
+                                       "lead_platform": None, **split})
         if abs(args.total_budget_usd - st.blueprint.total_budget_usd) > 0.005:
             raise ToolError(f"total_budget_usd must be {st.blueprint.total_budget_usd:g}")
         if args.duration_days != st.blueprint.duration_days:
@@ -251,14 +268,10 @@ def run_campaign_agent(
     tz = tz or now().astimezone().tzinfo
 
     # 1. the blueprint (structured output), exactly as in the pipeline mode
+    terms = campaign_terms_for(request, budget_usd, duration_days, context)   # code decides (fix 11)
     blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
-    update: dict[str, Any] = {}
-    if budget_usd is not None:
-        update["total_budget_usd"] = float(budget_usd)
-    if duration_days is not None:
-        update["duration_days"] = duration_days
-    if update:
-        blueprint = blueprint.model_copy(update=update)
+    blueprint, found = settle(blueprint, terms)
+    warnings += found
     if not blueprint.creative_briefs:
         raise CampaignError("the blueprint has no creative briefs")
     # 1b. brand RAG, before the agent sees any copy: its guards then enforce the verified text
@@ -272,6 +285,7 @@ def run_campaign_agent(
         start_date or (now().astimezone(tz).date() + timedelta(days=1)),
         post_hour, tz, max_posts_per_platform,
         brand_rules=list(grounding.rules.applied) if grounding else [],
+        request=request,
     )
     registry = build_registry(
         st, do_research=do_research, searcher=searcher, image_provider=image_provider,
@@ -308,7 +322,7 @@ def run_campaign_agent(
         fallback += 1
         done = registry.execute(ToolCall(name="allocate_budget", args={
             "total_budget_usd": blueprint.total_budget_usd,
-            "duration_days": blueprint.duration_days, "platforms": sorted(briefs)}))
+            "duration_days": blueprint.duration_days, "platforms": sorted(briefs)}))  # the guard adds the split
         if not done.ok:
             raise CampaignError(f"budget step failed: {done.error}")
     for platform, brief in briefs.items():
@@ -337,6 +351,7 @@ def run_campaign_agent(
                 warnings.append(f"{platform} post on {slot.date()} not queued: {done.error}")
     if fallback:
         warnings.append(f"The model did not finish {fallback} step(s); code ran them instead.")
+    warnings += [n for n in st.split_notes if n not in warnings]
     for platform, source in st.sources.items():
         if source != "flux":
             warnings.append(f"{platform} banner uses a {source} background")
