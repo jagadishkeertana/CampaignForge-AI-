@@ -66,6 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campaignforge.llm.base import LLMError, LLMValidationError
 from campaignforge.memory.apply import banned_in
+from campaignforge.memory.parse import parse_statement
 from campaignforge.memory.rules import BrandRule
 from campaignforge.orchestrator import strip_citations
 from campaignforge.rag.cited_copy import CitedLine
@@ -78,7 +79,7 @@ from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKE
 from campaignforge.studio.formats import headline_problem
 from campaignforge.tools.budget import SPLIT_MATCH_PCT, StatedSplit, stated_split
 from campaignforge.studio.preflight import campaign_words_only
-from campaignforge.studio.rubric import FIX_CAP_RULE, cap_for_fixes, shared_anchors
+from campaignforge.studio.rubric import FIX_CAP_RULE, NON_ACTIONS, cap_for_fixes, cta_level, shared_anchors
 from campaignforge.studio.state import (HARD_FAILURE_SCORE_CAP, AssetCritique, CampaignState,
                                         GroundingSnapshot, HardCheck, RubricKey)
 
@@ -149,7 +150,11 @@ description, CTA or post_text_uncited follows the writer's rules for uncited lin
 integration name, number, duration, price, trial, claim word (automate, simplify, streamline,
 helps, connects, saves, free, all, every), social proof or outcome promise, and no word under
 blocked_words. Code checks every suggestion with the same checker and drops one that breaks a
-rule, so such a fix is wasted. Return at most 3 fixes per platform, each a concrete edit to a named field, for
+rule, so such a fix is wasted.
+The CTA must stay specific: never suggest replacing it with a bare generic one ("Book a demo",
+"Learn more", "Sign up", "Get started", "Contact us") or with the brand's preferred call to action
+word for word. A specific version of the preferred call to action already follows that brand rule,
+so never ask to shorten it back. Code drops such a fix. Return at most 3 fixes per platform, each a concrete edit to a named field, for
 example: Change the headline to "..." or Replace the description with a line about ... .
 No general advice. If visual_text_alignment is below 2, set visual_prompt to a better
 background-image prompt (scene only: no text, words, letters, logos or product claims);
@@ -893,11 +898,73 @@ def _current_texts(state: CampaignState, brief: CreativeBrief) -> list[str]:
     return [normalise(t) for t in texts if t]
 
 
+# Phase C fix 12: live runs 20261222-072703, -073056 and -073458 advised 'Replace the CTA with "Book
+# a demo"' for CTAs that were already specific. It passes the copy checker (it claims nothing), and
+# next to "Book a demo for your team" it even looked like a quote of the asset's own text.
+_REPLACES = re.compile(r"(?:\b(?:to|with|as|use|using|try|say|be|read)|[:>\u2192])\s*$", re.I)   # just before the new text
+_NEW_TEXT = re.compile(r"\b(?:to|with|use|try|say)\s+(?:a\s+(?:simple|clear|direct)\s+)?([A-Z][^\"'.,;:!?\n]{2,40}?)"
+                       r"(?=\s+(?:to|for|so|because|as|instead)\b|[.,;:!?\n]|\s*$)")          # unquoted
+
+
+def preferred_ctas(state: CampaignState, brand_rules: Sequence[BrandRule], platform: Platform) -> set[str]:
+    """The brand's preferred CTAs: brand memory rules, and the document rules the grounding applied."""
+    found = {str(r.value) for r in _applies(brand_rules, "preferred_cta", platform)}
+    for statement in (state.grounding.brand_rules_applied if state.grounding is not None else []):
+        if "call to action" in statement.casefold():
+            text = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", statement)     # its [Doc, Page X]
+            found |= {str(r.value) for r in parse_statement(text).rules if r.key == "preferred_cta"}
+    return found
+
+
+def bare_cta(text: str, preferred: Iterable[str] = ()) -> bool:
+    """A generic CTA ("Book a demo", "Learn more", "Click here") or a preferred one word for word."""
+    return (cta_level(text) == 1 or bool(NON_ACTIONS.match(text))
+            or normalise(text) in {normalise(p) for p in preferred})
+
+
+def generic_cta_suggestion(fix: str, preferred: Iterable[str] = ()) -> str | None:
+    """The bare CTA a fix proposes as the new call to action, or None. Naming one as the old text
+    ('Replace the CTA "Book a demo" with "Book a workflow demo"') is not a proposal."""
+    found = [(m.start(), m[1] or m[2]) for m in _SUGGESTION.finditer(fix)
+             if m[2] or _REPLACES.search(fix[:m.start()])]
+    found += [(m.start(1), m[1]) for m in _NEW_TEXT.finditer(fix)]
+    for start, text in found:
+        if _fix_field(fix, fix[:start]) == "CTA" and bare_cta(text, preferred):
+            return text.strip()
+    return None
+
+
+def _specific_cta_fix(platform: Platform) -> str:
+    return (f"Make the {platform.value} CTA specific: one action and a concrete object from the "
+            "copy, with no number, duration, price, trial or product name.")
+
+
 def vet_fixes(fixes: Sequence[str], state: CampaignState, platform: Platform,
-              checker: CopyCheckerLike | None, banned_words: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+              checker: CopyCheckerLike | None, banned_words: Iterable[str] = (),
+              preferred: Iterable[str] = ()) -> tuple[list[str], list[str]]:
     """(fixes to give the writer, notes for the warnings). A fix whose quoted suggestion fails the
     copy checks is rewritten as an instruction for that field without the rejected text; the
-    note records the rejected text and why. Without a checker (strict mode) fixes pass as they are."""
+    note records the rejected text and why. A fix that proposes a bare generic CTA, or the brand's
+    `preferred` one word for word, is dropped (fix 12); when the asset's CTA is itself generic, the
+    writer is asked for a specific one instead. Without a checker (strict mode) only that applies."""
+    preferred = list(preferred)
+    specific: list[str] = []
+    generic: list[str] = []
+    for fix in fixes:
+        bare = generic_cta_suggestion(fix.replace("\u201c", '"').replace("\u201d", '"'), preferred)
+        if bare is None:
+            specific.append(fix)
+            continue
+        generic.append(f"{platform.value}: reviewer suggestion for the CTA {bare!r} dropped, it is generic; "
+                       "the call to action must stay specific")
+        if bare_cta(_brief(state, platform).cta) and _specific_cta_fix(platform) not in specific:
+            specific.append(_specific_cta_fix(platform))
+    kept, notes = _vet_against_checker(specific, state, platform, checker, banned_words)
+    return kept, generic + notes
+
+
+def _vet_against_checker(fixes: Sequence[str], state: CampaignState, platform: Platform,
+                         checker: CopyCheckerLike | None, banned_words: Iterable[str]) -> tuple[list[str], list[str]]:
     if checker is None:
         return list(fixes), []
     banned = set(banned_words)
@@ -938,8 +1005,7 @@ def vet_fixes(fixes: Sequence[str], state: CampaignState, platform: Platform,
         notes.append(f"{platform.value}: reviewer suggestion for the {label} {suggestion!r} dropped, "
                      f"it fails the copy checks ({reason})")
         if label == "CTA":
-            rewrite = (f"Make the {platform.value} CTA specific: one action and a concrete object from the "
-                       "copy, with no number, duration, price, trial or product name.")
+            rewrite = _specific_cta_fix(platform)
             if rewrite not in kept:
                 kept.append(rewrite)
             continue
@@ -1125,7 +1191,8 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
         llm_fixes = [f for f in (rubric.fixes if rubric is not None else [])
                      if usable_fix(f, terms + round_phrases, _cited_texts(state, platform))]
         llm_fixes, dropped = vet_fixes(llm_fixes, state, platform, checker_for(platform),
-                                       {str(r.value) for r in _applies(brand_rules, "banned_word", platform)})
+                                       {str(r.value) for r in _applies(brand_rules, "banned_word", platform)},
+                                       preferred_ctas(state, brand_rules, platform))
         weak = headline_problem(_brief(state, platform).headline)
         if weak == "empty":   # "Watch now": rewrite it, whatever the LLM scored
             score = min(score, EMPTY_HEADLINE_CAP)
@@ -1144,6 +1211,8 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
             llm_fixes = [f"Rewrite the {platform.value} CTA: {_brief(state, platform).cta!r} is already the "
                          f"{same_cta.value} CTA; give {platform.value} a different specific one.", *llm_fixes]
         fixes = _merge_fixes(report.fixes, blocked_words_fix(report), fallback_fixes(report, state), llm_fixes)
+        if not fixes and dropped and score < state.config.pass_score:
+            fixes = [_specific_cta_fix(platform)]   # its only advice was dropped: never rewrite unguided
         score = cap_for_fixes(score, fixes)   # 10 with a listed fix is a contradiction: at most 9
         out[platform] = AssetCritique(
             platform=platform,
