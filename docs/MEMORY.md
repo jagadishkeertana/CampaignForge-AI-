@@ -59,6 +59,10 @@ python -m campaignforge.revise --session launch1 "Regenerate the YouTube thumbna
 python -m campaignforge.memory session launch1
 ```
 
+- A studio run (`campaignforge.studio run --session NAME`) is changed with
+  `python -m campaignforge.studio revise --session NAME "..."`: the critic scores the changed
+  platforms again, and the deck, reports and `kit.zip` are rebuilt. A post that fails is held as
+  `needs_review` and cannot be approved. The plain command refuses a studio folder.
 - The change is read into a plan (platforms, copy and/or banner, tone) by patterns, or by
   the model if no pattern matches; it prints the plan it used.
 - Only the named platforms are rewritten, through the same Pillar 3 checks, with the

@@ -350,7 +350,9 @@ def test_existing_output_dir_is_refused(tmp_path, capsys, no_llm):
     out = tmp_path / "q6"
     out.mkdir()
     (out / "state.json").write_text("{}", encoding="utf-8")
-    code = studio_cli.main(["run", "--output-dir", str(out), "A campaign on LinkedIn"])
+    index = tmp_path / "index.npz"   # the index check runs first and only needs the file to exist
+    index.write_bytes(b"x")
+    code = studio_cli.main(["run", "--output-dir", str(out), "--rag-index", str(index), "A campaign on LinkedIn"])
     assert code == 2
     assert capsys.readouterr().err.strip() == (f"Error: {out} already has a run; use a new --output-dir "
                                                "or pass --overwrite")

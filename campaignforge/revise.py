@@ -19,6 +19,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -136,6 +137,8 @@ class ReviseResult:
     warnings: list[str]
     saved_rules: list[str]
     copy_deck: Path
+    grounding: Grounding | None = None  # evidence for the merged copy (the studio's critic reads it)
+    drawn: dict[str, str] = field(default_factory=dict)  # every banner made, also one the queue already has
 
 
 def describe_copy_change(platform: str, before, after) -> list[str]:
@@ -159,12 +162,22 @@ def revise_campaign(
     client, conversation: ConversationMemory, instruction: str, *, grounder: BrandGrounder | None,
     image_provider=None, logo_path: Path | None = None, brand_color: str = DEFAULT_BRAND_COLOR,
     queue: PublishQueue | None = None, memory: BrandMemory | None = None, now=utc_now, tz=None,
+    guidance: Callable[[list[str]], Sequence[str]] | None = None, write_files: bool = True,
 ) -> ReviseResult:
+    """`guidance`: extra writer context for the platforms being rewritten (the studio's formats).
+    `write_files=False`: the caller writes the campaign's files; only banners and queued posts
+    are updated here."""
     ref = conversation.state.campaign
     if ref is None:
         raise CampaignError("this session has no campaign yet; run "
                             "run_campaign --session NAME first")
     output_dir = Path(ref.output_dir)
+    if write_files and (output_dir / "state.json").is_file():
+        # A studio folder also has kit.zip, state.json and critique_report.json, and its copy
+        # must pass the critic. Rewriting only the Week 1 files would leave those stale.
+        raise CampaignError(
+            f"{output_dir} is a studio run; nothing was changed. Use: python -m campaignforge.studio "
+            f'revise --session {conversation.state.session_id} "{instruction}"')
     try:
         blueprint = CampaignBlueprint.model_validate_json(
             (output_dir / "campaign_blueprint.json").read_text("utf-8"))
@@ -196,7 +209,8 @@ def revise_campaign(
             raise CampaignError("copy changes need brand grounding (Pillar 3)")
         grounder._tone_overrides = dict(conversation.state.tone)
         grounder.kept_ctas = tuple(b.cta for p, b in old.items() if p not in plan.platforms)
-        context = conversation.context() + [f"Change request for {', '.join(plan.platforms)}: {instruction}"]
+        context = [*(guidance(plan.platforms) if guidance else ()), *conversation.context(),
+                   f"Change request for {', '.join(plan.platforms)}: {instruction}"]
         try:
             revised, grounding = grounder.ground(client, _sub_blueprint(blueprint, plan.platforms),
                                                  ref.request, context)
@@ -250,12 +264,15 @@ def revise_campaign(
     registry.register(build_banner_tool(output_dir=output_dir, image_provider=image_provider, logo_path=logo_path))
     registry.register(build_budget_tool(output_dir=output_dir))
     banners: dict[str, str] = {}
+    drawn: dict[str, str] = {}
     for platform in plan.platforms:
         brief, before = new[platform], old[platform]
         if plan.banner or (brief.headline, brief.cta) != (before.headline, before.cta):
             result = registry.execute(ToolCall(name="generate_banner", args={
                 "platform": platform, "headline": brief.headline, "cta": brief.cta,
                 "visual_prompt": brief.visual_prompt, "brand_color": brand_color}))
+            if result.ok:
+                drawn[platform] = result.data["path"]
             current = _existing_banner(queue, ref.post_ids, platform, posts_before)
             if result.ok and current and _same_file(current, result.data["path"]) \
                     and result.data["background_source"] != "flux":
@@ -293,7 +310,22 @@ def revise_campaign(
     if updated:
         changes.append(f"queued posts updated (approval needed again): {', '.join(f'#{i}' for i in updated)}")
 
-    # files: deck, blueprint, report (budget is recomputed; it is deterministic)
+    deck = output_dir / "copy_deck.md"
+    result = ReviseResult(blueprint, plan, changes, updated, banners, warnings, saved_rules, deck, grounding,
+                          drawn)
+    if write_files:
+        _write_files(result, output_dir, ref, registry, queue, posts, platforms_now,
+                     now().astimezone(tz).strftime("%Y-%m-%d %H:%M"))
+    conversation.add("user", instruction)
+    conversation.add("assistant", "Revised " + ", ".join(plan.platforms) + ": "
+                     + ("; ".join(changes) if changes else "no visible change"))
+    return result
+
+
+def _write_files(result: ReviseResult, output_dir: Path, ref, registry: ToolRegistry, queue: PublishQueue,
+                 posts: dict[int, dict[str, Any]], platforms_now: list[str], generated: str) -> None:
+    """Deck, blueprint and report (budget is recomputed; it is deterministic)."""
+    blueprint, banners, grounding = result.blueprint, result.banners, result.grounding
     budget = registry.execute(ToolCall(name="allocate_budget", args={
         "total_budget_usd": blueprint.total_budget_usd, "duration_days": blueprint.duration_days,
         "platforms": platforms_now, **budget_split_args(ref.request, blueprint)}))
@@ -303,18 +335,12 @@ def revise_campaign(
                    for p in platforms_now}
     post_rows = [{"post_id": p["id"], "platform": p["platform"], "when": p["scheduled_at"],
                   "status": p["status"]} for p in queue.list_posts() if p["id"] in ref.post_ids]
-    generated = now().astimezone(tz).strftime("%Y-%m-%d %H:%M")
-    deck = output_dir / "copy_deck.md"
-    _write_text(deck, render_copy_deck(blueprint, budget.data, {k: v for k, v in all_banners.items() if v},
-                                       post_rows, ref.research_notes, warnings, generated, grounding))
+    _write_text(result.copy_deck, render_copy_deck(
+        blueprint, budget.data, {k: v for k, v in all_banners.items() if v}, post_rows,
+        ref.research_notes, result.warnings, generated, grounding))
     _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
     if grounding is not None:
         write_report(output_dir, grounding)
-
-    conversation.add("user", instruction)
-    conversation.add("assistant", "Revised " + ", ".join(plan.platforms) + ": "
-                     + ("; ".join(changes) if changes else "no visible change"))
-    return ReviseResult(blueprint, plan, changes, updated, banners, warnings, saved_rules, deck)
 
 
 def _same_file(a: str, b: str) -> bool:

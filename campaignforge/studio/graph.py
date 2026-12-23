@@ -30,7 +30,8 @@ from __future__ import annotations
 import json
 import os
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -84,9 +85,11 @@ def family_words_in_use(blueprint: CampaignBlueprint, features: list[str], corpu
 
 
 def strip_unsupported(blueprint: CampaignBlueprint, terms: list[str],
-                      critiques: dict[Platform, Any]) -> tuple[CampaignBlueprint, list[str]]:
+                      critiques: dict[Platform, Any], only: Collection[Platform] | None = None,
+                      ) -> tuple[CampaignBlueprint, list[str]]:
     """Remove unsupported capabilities from the model's free text before the next rewrite:
-    pain points and persona (the writer reads them) and image prompts (the designer draws them)."""
+    pain points and persona (the writer reads them) and image prompts (the designer draws them).
+    `only`: leave the other platforms' image prompts alone (a revision of these platforms)."""
     if not terms:
         return blueprint, []
     notes: list[str] = []
@@ -105,7 +108,7 @@ def strip_unsupported(blueprint: CampaignBlueprint, terms: list[str],
         persona = NEUTRAL_PERSONA
     briefs = []
     for brief in blueprint.creative_briefs:
-        term = hit(brief.visual_prompt)
+        term = hit(brief.visual_prompt) if only is None or brief.platform in only else None
         if term:
             c = critiques.get(brief.platform)
             better = getattr(c, "visual_prompt", None)
@@ -261,6 +264,26 @@ class StudioDeps:
     tz: tzinfo | None = None
 
 
+@contextmanager
+def studio_writer(grounder: BrandGrounder, copy_mode: str, unsupported: dict[str, list[str]],
+                  kept_ctas: tuple[str, ...] = ()) -> Iterator[None]:
+    """The studio's writer settings on a shared grounder, put back afterwards."""
+    saved = (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
+             grounder.unsupported_features, grounder.kept_ctas)
+    grounder.kept_ctas = kept_ctas
+    grounder.unsupported_features = unsupported  # CopyChecker blocks them in every line
+    grounder._copy_mode = copy_mode  # degraded attempt: strict copy (same switch as --copy-mode)
+    # Pain points are the audience's problem, not product claims: the critic checks them
+    # for implied capabilities (unsupported_audience) instead of the claim-word screen.
+    grounder.screen_pain_points = False
+    grounder.ensure_product_line = True  # every post carries a cited product line
+    try:
+        yield
+    finally:
+        (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
+         grounder.unsupported_features, grounder.kept_ctas) = saved
+
+
 @dataclass
 class Studio:
     """The node functions. Live objects (Grounding, CopyCheckers) stay here; the state holds
@@ -368,6 +391,39 @@ class Studio:
             updates["events"] = events
         return updates
 
+    @staticmethod
+    def writer_context(state: CampaignState, targets: list[Platform], *, rewrite: bool) -> list[str]:
+        """What the writer is told besides the brief. `rewrite`: only `targets` are rewritten, so
+        the headlines and calls to action the other platforms keep are listed too."""
+        blueprint = state.blueprint
+        assert blueprint is not None
+        context = [COPY_GUIDANCE, *(FORMAT_GUIDANCE[p] for p in targets)]
+        language = request_language(state.config.request)
+        if language:   # the claim checks read English only (preflight.language_notice)
+            context.append(f"The request is in {language}. Write every line in English; "
+                           f"cited facts stay verbatim.")
+        if state.unsupported_terms:
+            context.append("No cited fact supports these, so never mention, imply or allude to them in "
+                           "any line, headline, hook or hashtag: " + ", ".join(state.unsupported_terms))
+        for p in targets:
+            c = state.critiques.get(p)
+            if c is not None and c.fixes and not c.passed:
+                context.append(f"Reviewer fixes for {p.value} (score {c.score:g}/10): " + " | ".join(c.fixes))
+        if rewrite:   # Phase B fix 4: a rewrite must not reuse a headline another platform keeps
+            kept = [f"{b.platform.value}: {b.headline!r}" for b in blueprint.creative_briefs
+                    if b.platform not in targets and b.headline.strip()]
+            if kept:
+                context.append("Headlines already used on the other platforms (write a different headline "
+                               "for each platform you rewrite): " + "; ".join(kept))
+        # Phase C fix 10: the same for calls to action; a fallback CTA avoids them too.
+        kept_ctas = [(b.platform.value, b.cta) for b in blueprint.creative_briefs
+                     if b.platform not in targets and b.cta.strip()]
+        if rewrite and kept_ctas:
+            context.append("Calls to action already used on the other platforms (write a different call to "
+                           "action for each platform you rewrite): "
+                           + "; ".join(f"{p}: {cta!r}" for p, cta in kept_ctas))
+        return context
+
     def copywriter(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         cfg, r, blueprint = state.config, state.revision_round, state.blueprint
         assert blueprint is not None
@@ -378,48 +434,13 @@ class Studio:
             note = ("No brand grounding: the copy is the unverified blueprint draft." if r == 0 else
                     "No brand grounding: weak copy cannot be rewritten safely; kept as it was.")
             return {"copy_round": r, "warnings": [note], "_status": "skipped", "_message": note}
-        context = [COPY_GUIDANCE, *(FORMAT_GUIDANCE[p] for p in targets)]
-        language = request_language(cfg.request)
-        if language:   # the claim checks read English only (preflight.language_notice)
-            context.append(f"The request is in {language}. Write every line in English; "
-                           f"cited facts stay verbatim.")
-        if state.unsupported_terms:
-            context.append("No cited fact supports these, so never mention, imply or allude to them in "
-                           "any line, headline, hook or hashtag: " + ", ".join(state.unsupported_terms))
-        for p in targets:
-            c = state.critiques.get(p)
-            if c is not None and c.fixes:
-                context.append(f"Reviewer fixes for {p.value} (score {c.score:g}/10): " + " | ".join(c.fixes))
-        if r > 0:   # Phase B fix 4: a rewrite must not reuse a headline another platform keeps
-            kept = [f"{b.platform.value}: {b.headline!r}" for b in blueprint.creative_briefs
-                    if b.platform not in targets and b.headline.strip()]
-            if kept:
-                context.append("Headlines already used on the other platforms (write a different headline "
-                               "for each platform you rewrite): " + "; ".join(kept))
-        # Phase C fix 10: the same for calls to action; a fallback CTA avoids them too.
-        kept_ctas = [(b.platform.value, b.cta) for b in blueprint.creative_briefs
-                     if b.platform not in targets and b.cta.strip()]
-        if r > 0 and kept_ctas:
-            context.append("Calls to action already used on the other platforms (write a different call to "
-                           "action for each platform you rewrite): "
-                           + "; ".join(f"{p}: {cta!r}" for p, cta in kept_ctas))
+        context = self.writer_context(state, targets, rewrite=r > 0)
+        kept_ctas = tuple(b.cta for b in blueprint.creative_briefs
+                          if b.platform not in targets and b.cta.strip())
         mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
-        unsupported = self._unsupported_features(state)
-        saved = (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
-                 grounder.unsupported_features, grounder.kept_ctas)
-        grounder.kept_ctas = tuple(cta for _, cta in kept_ctas)
-        grounder.unsupported_features = unsupported  # CopyChecker blocks them in every line
-        grounder._copy_mode = mode  # degraded attempt: strict copy (same switch as --copy-mode)
-        # Pain points are the audience's problem, not product claims: the critic checks them
-        # for implied capabilities (unsupported_audience) instead of the claim-word screen.
-        grounder.screen_pain_points = False
-        grounder.ensure_product_line = True  # every post carries a cited product line
-        try:
+        with studio_writer(grounder, mode, self.unsupported_features(state), kept_ctas):
             source = blueprint if r == 0 else _sub_blueprint(blueprint, [p.value for p in targets])
             revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
-        finally:
-            (grounder._copy_mode, grounder.screen_pain_points, grounder.ensure_product_line,
-             grounder.unsupported_features, grounder.kept_ctas) = saved
         snapshot = GroundingSnapshot.from_grounding(grounding)
         if r == 0:
             new_blueprint, merged = revised, snapshot
@@ -491,7 +512,7 @@ class Studio:
                 "banner_logos": {**state.banner_logos, **{Platform(k): v for k, v in logos.items()}},
                 "_message": f"{len(made)} visual(s) in {color}"}
 
-    def _unsupported_features(self, state: CampaignState) -> dict[str, list[str]]:
+    def unsupported_features(self, state: CampaignState) -> dict[str, list[str]]:
         """Before any copy is written (no LLM): features the request asks for that no brand
         document mentions, plus the terms an earlier critique found, each with its family words
         (rag/topics.feature_terms) minus any word a brand document uses."""
@@ -514,6 +535,18 @@ class Studio:
             budget, schedule_csv, posting_days = stage_schedule(self.registry, blueprint, state.config.request)
             updates.update(budget=budget, schedule_csv=schedule_csv, posting_days=posting_days)
             split_notes = [n for n in budget.get("split_notes", []) if n not in state.warnings]
+        updates.update(self.review(state.model_copy(update=updates),
+                                   None if r == 0 else list(state.revise_targets), f"round {r}: "))
+        updates.update(qa_round=r, warnings=split_notes + updates["warnings"])
+        return updates
+
+    def review(self, state: CampaignState, targets: list[Platform] | None, prefix: str,
+               strip_only: Collection[Platform] | None = None) -> dict[str, Any]:
+        """Rebuild the deliverables and critique `targets` (None = all). Used by the graph's QA
+        step and by studio/revise.py, which passes `strip_only` (see strip_unsupported)."""
+        blueprint = state.blueprint
+        assert blueprint is not None
+        updates: dict[str, Any] = {}
         descriptions = state.grounding.descriptions_by_platform if state.grounding else {}
         updates["deliverables"] = {
             b.platform: build_deliverable(b, description=descriptions.get(b.platform.value, ""),
@@ -529,7 +562,6 @@ class Studio:
         used = family_words_in_use(blueprint, [k for _, k in detected], corpus) if corpus is not None else []
         known = list(dict.fromkeys(state.unsupported_terms + [k for _, k in detected] + used))
         view = state.model_copy(update={**updates, "unsupported_terms": known})
-        targets = None if r == 0 else list(state.revise_targets)
         found = critique(view, self.critic_llm, brand_rules=rules, checker=self._checkers or None,
                          platforms=targets, corpus=corpus)
         if corpus is not None and any(c.error for c in found.values()):
@@ -543,36 +575,51 @@ class Studio:
         terms = list(dict.fromkeys(known + [t for c in found.values() for t in c.unsupported_terms]))
         if terms != state.unsupported_terms:
             found = enforce_terms(found, view.model_copy(update={"unsupported_terms": terms}))
-            clean, notes = strip_unsupported(blueprint, terms, found)
+            clean, notes = strip_unsupported(blueprint, terms, found, strip_only)
             updates.update(blueprint=clean, unsupported_terms=terms)
-            warnings += [f"round {r}: {n}" for n in notes]
+            warnings += [prefix + n for n in notes]
         revise = [p for p, c in found.items() if not c.passed and c.error is None]
         warnings += [f"critic could not score {p.value}: {c.error}" for p, c in found.items() if c.error]
-        warnings += [f"round {r}: {note}" for c in found.values() for note in c.dropped_fixes]
-        warnings = split_notes + warnings
+        warnings += [prefix + note for c in found.values() for note in c.dropped_fixes]
         updates.update(critiques={**state.critiques, **found}, critique_history=list(found.values()),
-                       revise_targets=revise, qa_round=r, warnings=warnings)
+                       revise_targets=revise, warnings=warnings)
         updates["_message"] = "; ".join(
             f"{p.value} {c.score:g}/10 {'pass' if c.passed else 'fail'}" for p, c in found.items())
         return updates
 
     def assemble(self, state: CampaignState, attempt: int) -> dict[str, Any]:
+        passed, needs = review_split(state)
+        posts, warnings = self.queue_posts(state, passed)
+        warnings += [not_queued_warning(p) for p in needs]
+        files = self.write_outputs(state, needs, posts, warnings)
+        return {"done": True, "needs_review": needs, "queued_post_ids": [p["post_id"] for p in posts],
+                **files, "warnings": warnings,
+                "_message": f"{len(posts)} post(s) queued; {len(needs)} need review"}
+
+    def queue_posts(self, state: CampaignState, platforms: Collection[Platform],
+                    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Queue these platforms' posts for approval. Returns (posts, warnings)."""
+        blueprint = state.blueprint
+        assert blueprint is not None
+        if not platforms or not state.posting_days:
+            return [], []
+        subset = blueprint.model_copy(update={"creative_briefs": [
+            b for b in blueprint.creative_briefs if b.platform in platforms]})
+        base_day = self.deps.start_date or (self.deps.now().astimezone(self.tz).date() + timedelta(days=1))
+        return stage_queue(self.registry, subset, state.posting_days,
+                           {p.value: str(path) for p, path in state.banners.items()}, base_day,
+                           max_posts_per_platform=self.deps.max_posts_per_platform,
+                           post_hour=self.deps.post_hour, tz=self.tz)
+
+    def write_outputs(self, state: CampaignState, needs: list[Platform], posts: list[dict[str, Any]],
+                      warnings: list[str], held: Collection[Platform] = ()) -> dict[str, Any]:
+        """copy_deck.md (with the studio sections), the Week 1 files, critique_report.json and
+        kit.zip. The one writer for a run (assemble) and for a revision (studio/revise.py).
+        `held`: platforms whose posts are in the queue but blocked until they pass."""
         out, blueprint = self.output_dir, state.blueprint
         assert blueprint is not None
         verified = state.copy_round >= 0
-        passed = [p for p, c in state.critiques.items() if c.passed] if verified else []
-        needs = [b.platform for b in blueprint.creative_briefs if b.platform not in passed]
         banners = {p.value: str(path) for p, path in state.banners.items()}
-        posts: list[dict[str, Any]] = []
-        warnings: list[str] = []
-        if passed and state.posting_days:
-            subset = blueprint.model_copy(update={"creative_briefs": [
-                b for b in blueprint.creative_briefs if b.platform in passed]})
-            base_day = self.deps.start_date or (self.deps.now().astimezone(self.tz).date() + timedelta(days=1))
-            posts, warnings = stage_queue(self.registry, subset, state.posting_days, banners, base_day,
-                                          max_posts_per_platform=self.deps.max_posts_per_platform,
-                                          post_hour=self.deps.post_hour, tz=self.tz)
-        warnings += [f"{p.value}: {NEEDS_REVIEW.lower()}, not queued" for p in needs]
         generated = self.deps.now().astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
         notices = notices_for(state)
         all_warnings = list(dict.fromkeys(state.warnings + warnings))
@@ -585,7 +632,7 @@ class Studio:
             deck = out / "copy_deck.md"
             text = (f"# Partial campaign kit\n\nGenerated {generated}. The run stopped before the copy "
                     "or schedule was finished, so nothing was queued and no draft copy is shown.\n")
-        text = with_notices(text, notices) + "\n" + render_studio_section(state, needs)
+        text = with_notices(text, notices) + "\n" + render_studio_section(state, needs, held)
         _write_atomic(deck, text)
         report = {"rounds": state.revision_round, "pass_score": state.config.pass_score,
                   "needs_review": [p.value for p in needs],
@@ -594,10 +641,18 @@ class Studio:
                   "errors": state.errors}
         _write_atomic(out / "critique_report.json", json.dumps(report, indent=2, ensure_ascii=False))
         kit = write_kit(out, state.banners, deck, state.schedule_csv)
-        return {"done": True, "needs_review": needs, "queued_post_ids": [p["post_id"] for p in posts],
-                "notices": notices,
-                "copy_deck": deck, "kit_zip": kit, "warnings": warnings,
-                "_message": f"{len(posts)} post(s) queued; {len(needs)} need review"}
+        return {"notices": notices, "copy_deck": deck, "kit_zip": kit}
+
+
+def review_split(state: CampaignState) -> tuple[list[Platform], list[Platform]]:
+    """(platforms that passed the critic, platforms that need human review)."""
+    assert state.blueprint is not None
+    passed = [p for p, c in state.critiques.items() if c.passed] if state.copy_round >= 0 else []
+    return passed, [b.platform for b in state.blueprint.creative_briefs if b.platform not in passed]
+
+
+def not_queued_warning(platform: Platform) -> str:
+    return f"{platform.value}: {NEEDS_REVIEW.lower()}, not queued"
 
 
 # ---------- notices (shown first) --------------------------------------------------------
@@ -672,7 +727,7 @@ def write_kit(output_dir: Path, banners: dict[Platform, Path], deck: Path, sched
     return kit
 
 
-def render_studio_section(state: CampaignState, needs: list[Platform]) -> str:
+def render_studio_section(state: CampaignState, needs: list[Platform], held: Collection[Platform] = ()) -> str:
     lines = ["## Campaign plan (Campaign Planner)"]
     lines += [f"{i}. **{s.step}** ({s.agent.value}): {s.detail}" for i, s in enumerate(state.plan_steps, 1)]
     if state.deliverables:
@@ -692,7 +747,9 @@ def render_studio_section(state: CampaignState, needs: list[Platform]) -> str:
                      f"| {rubric} |")
     for p in needs:
         c = state.critiques.get(p)
-        lines += ["", f"### {NEEDS_REVIEW}: {p.value}", "Not queued. Last reviewer fixes:"]
+        lines += ["", f"### {NEEDS_REVIEW}: {p.value}",
+                  ("Its queued posts are held and cannot be approved." if p in held else "Not queued.")
+                  + " Last reviewer fixes:"]
         lines += [f"- {f}" for f in (c.fixes if c else [])] or ["- (no critique was produced)"]
     if state.unsupported_terms:
         lines += ["", "### Not supported by the brand documents",

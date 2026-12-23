@@ -269,3 +269,27 @@ def test_two_dispatchers_never_both_claim_a_post(env, tmp_path):
     outer = queue.dispatch_approved(include_future=True)
     assert inner["dispatched"] == [1]
     assert outer["dispatched"] == []  # it lost the race and must not claim the post
+
+
+# ---------- needs_review: held until the critic passes it, or a person edits it ----------
+def test_a_held_post_cannot_be_approved_until_released(env):
+    queue, post, *_ = env
+    assert post(platform="linkedin").ok
+    queue.approve(1)
+    queue.hold(1)   # also withdraws the approval
+    with pytest.raises(ToolError, match="needs review"):
+        queue.approve(1)
+    queue.release(1)
+    assert queue.list_posts()[0]["status"] == "pending_approval"
+    queue.approve(1)
+    queue.release(1)   # only a held post changes
+    assert queue.list_posts()[0]["status"] == "approved"
+
+
+def test_only_a_real_edit_releases_a_held_post(env):
+    queue, post, *_ = env
+    assert post(platform="linkedin").ok
+    text = queue.list_posts()[0]["text"]
+    assert queue.edit(1, text="New text", hold=True)["status"] == "needs_review"
+    assert queue.edit(1, text="New text")["status"] == "needs_review"      # Enter, Enter
+    assert queue.edit(1, text=text)["status"] == "pending_approval"        # a person rewrote it

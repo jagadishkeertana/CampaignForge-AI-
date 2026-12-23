@@ -11,7 +11,7 @@ Design notes
   over the whole CampaignState after every node (events, next_node, errors, critiques).
 * One run at a time (a lock; a second POST while one runs gets 409). Each run gets its own
   output folder under CAMPAIGNFORGE_API_OUTPUTS (default outputs/api), so runs never collide
-  and the CLI tools (review, revise) work on an API run's folder.
+  and the review CLI works on an API run's folder.
 * Jobs live in memory: restarting the API forgets them (their folders stay on disk).
 * Banner backgrounds: CAMPAIGNFORGE_IMAGES=placeholder (default) or flux (Cloudflare keys in .env).
 * Logo watermark: CAMPAIGNFORGE_LOGO (default data/brand/logo.png); missing = a run warning.

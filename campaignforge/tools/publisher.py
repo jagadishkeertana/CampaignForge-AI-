@@ -25,6 +25,9 @@ YOUTUBE_MAX_TITLE_CHARS = 100
 YOUTUBE_MAX_DESCRIPTION_BYTES = 5000
 NEEDS_BANNER = ("instagram", "youtube")  # a rule of our sandbox
 MAX_DAYS_AHEAD = 365
+# Held by the studio: the post's copy or banner has not passed the critic. approve() refuses it
+# until a passing critique releases it, or a person edits the post (that is the human review).
+NEEDS_REVIEW = "needs_review"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -233,11 +236,13 @@ class PublishQueue:
             if banner is None or banner == old["banner_path"]:
                 return self._reply(old["id"], old["status"], when, "already_queued")
             # a new banner changes what was approved, so it needs approval again
+            # (a held post stays held: a banner is not a review)
+            after = NEEDS_REVIEW if old["status"] == NEEDS_REVIEW else "pending_approval"
             db.execute(
                 "UPDATE posts SET banner_path = ?, status = ? WHERE id = ?",
-                (banner, "pending_approval", old["id"]),
+                (banner, after, old["id"]),
             )
-            return self._reply(old["id"], "pending_approval", when, "banner_updated")
+            return self._reply(old["id"], after, when, "banner_updated")
 
         return self._run(work)
 
@@ -268,9 +273,12 @@ class PublishQueue:
         text: str,
         title: str | None = None,
         banner_path: str | None = None,
+        hold: bool = False,
     ) -> dict[str, Any]:
         """Edit a queued post and require approval again. `banner_path` (optional) swaps
-        the banner; it must be a real image inside the banner folder."""
+        the banner; it must be a real image inside the banner folder. `hold`: the new version
+        must pass the critic first (NEEDS_REVIEW). An edit that changes nothing does not
+        release a held post."""
         text = text.strip()
         title = (title or "").strip() or None
         banner = self._check_banner(banner_path) if banner_path else None
@@ -289,11 +297,11 @@ class PublishQueue:
             self._check_text(row["platform"], text, title)
 
             new_banner = banner or row["banner_path"]
-            status = (
-                "needs_banner"
-                if not new_banner and row["platform"] in NEEDS_BANNER
-                else "pending_approval"
-            )
+            same = (title, text, new_banner) == (row["title"], row["text"], row["banner_path"])
+            if hold or (same and row["status"] == NEEDS_REVIEW):
+                status = NEEDS_REVIEW
+            else:
+                status = self._open_status(row["platform"], new_banner)
 
             db.execute(
                 "UPDATE posts SET title = ?, text = ?, status = ?, banner_path = ? WHERE id = ?",
@@ -308,6 +316,26 @@ class PublishQueue:
 
 
 
+    @staticmethod
+    def _open_status(platform: str, banner: str | None) -> str:
+        return "needs_banner" if not banner and platform in NEEDS_BANNER else "pending_approval"
+
+    def hold(self, post_id: int) -> None:
+        """Block approval until the post passes review. Also withdraws an earlier approval."""
+        self._run(lambda db: db.execute(
+            "UPDATE posts SET status = ? WHERE id = ? AND status != 'dispatched'",
+            (NEEDS_REVIEW, post_id)))
+
+    def release(self, post_id: int) -> None:
+        """A held post passed review: a person can approve it now. Other posts are unchanged."""
+        def work(db: sqlite3.Connection) -> None:
+            row = db.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
+            if row is not None and row["status"] == NEEDS_REVIEW:
+                db.execute("UPDATE posts SET status = ? WHERE id = ?",
+                           (self._open_status(row["platform"], row["banner_path"]), post_id))
+
+        self._run(work)
+
     def approve(self, post_id: int) -> None:
         def work(db: sqlite3.Connection) -> None:
             row = db.execute("SELECT * FROM posts WHERE id = ?", (post_id,)).fetchone()
@@ -317,6 +345,9 @@ class PublishQueue:
                 raise ToolError("this post was already dispatched")
             if row["status"] == "needs_banner":
                 raise ToolError("this post still needs a banner")
+            if row["status"] == NEEDS_REVIEW:
+                raise ToolError("this post failed the critic and needs review; revise it, or edit "
+                                "it yourself, before approving")
             if datetime.fromisoformat(row["scheduled_at"]) <= self._now():
                 raise ToolError("its scheduled time has passed; delete and reschedule")
             db.execute("UPDATE posts SET status = 'approved' WHERE id = ?", (post_id,))
