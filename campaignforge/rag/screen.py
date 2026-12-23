@@ -54,6 +54,15 @@ def normalise_copy(text: str) -> str:
     return " ".join(text.split())
 
 
+_PUNCT = re.compile(r"[^\w\s]")
+
+
+def normalise(text: str) -> str:
+    """Casefold, hyphens and punctuation to spaces, single spaces ("High-quality" = "high quality").
+    For comparing two lines: the critic's duplicate checks and the repeated YouTube hook."""
+    return " ".join(_PUNCT.sub(" ", text.replace("_", " ")).casefold().split())
+
+
 def strip_emoji(text: str) -> str:
     return " ".join(_EMOJI.sub("", text).split())
 

@@ -19,6 +19,7 @@ not import this package. So the studio wraps it:
 from __future__ import annotations
 
 import operator
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -40,6 +41,8 @@ from campaignforge.tools import publisher
 from campaignforge.tools.publisher import PublishQueue
 
 PREFIX = "revise: "
+# The person wants less text: never ask the writer for a longer script then.
+_LESS_TEXT = re.compile(r"\b(?:short(?:er|en)?|cut|trim|brief(?:er)?|concise|fewer|less)\b", re.I)
 OUTPUT_FILES = ("copy_deck.md", "campaign_blueprint.json", "grounding_report.json", "critique_report.json",
                 "schedule.csv", "kit.zip", "state.json")
 # The fields LangGraph appends to instead of replacing (state.py); there is no graph here.
@@ -169,7 +172,8 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
         result = revise_campaign(
             deps.client, conversation, instruction, grounder=deps.grounder, image_provider=deps.image_provider,
             logo_path=studio.logo_path, brand_color=deps.brand_color, queue=_HoldEdits(studio.queue),
-            memory=deps.memory, now=deps.now, tz=studio.tz, guidance=guidance, write_files=False)
+            memory=deps.memory, now=deps.now, tz=studio.tz, guidance=guidance,
+            after_copy=None if _LESS_TEXT.search(instruction) else studio.longer_script, write_files=False)
 
     state, changed = _apply_result(old, studio, result)
     if not changed:

@@ -10,7 +10,8 @@
   LangGraph). After QA it starts a revision round for the platforms that scored below pass_score.
 * copywriter (Asset & Copy Generator): BrandGrounder.ground() = cited, checked copy. Revision
   rounds rewrite ONLY the weak platforms, with the critic's fixes as writer context (the same
-  single-platform path revise.py uses). Formats: studio/formats.py.
+  single-platform path revise.py uses). Formats: studio/formats.py. A YouTube script that the
+  checks left too short is asked for once more (studio/lengthen.py; one writer call per run).
 * researcher: orchestrator.stage_research (never fatal; product mentions are filtered).
 * designer: banner tool at PLATFORM_SPECS sizes, brand accent colour; only weak platforms on revision.
 * strategist_qa (Creative & Brand Critic): budget allocator -> schedule.csv once, deliverables,
@@ -56,6 +57,7 @@ from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, P
 from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
 from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
                                           render_deliverable)
+from campaignforge.studio.lengthen import extend_script, needs_longer_script
 from campaignforge.studio.schedule import days_of_posts, render_schedule_section, write_queue_status
 from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
                                         RunConfig)
@@ -294,6 +296,7 @@ class Studio:
     output_dir: Path
     _grounding: Grounding | None = None
     _checkers: dict[Platform, Any] = field(default_factory=dict)
+    _script_extended: bool = False       # the one extra writer call of this run was made
 
     def __post_init__(self) -> None:
         d = self.deps
@@ -428,6 +431,16 @@ class Studio:
                            + "; ".join(f"{p}: {cta!r}" for p, cta in kept_ctas))
         return context
 
+    def longer_script(self, blueprint: CampaignBlueprint, grounding: Grounding, kept: list[Any], request: str,
+                      context: list[str]) -> tuple[CampaignBlueprint, Grounding]:
+        """Right after the claim checks: a YouTube script under SCRIPT_MIN_WORDS is asked for once more
+        (studio/lengthen.py), at most once per run. `kept`: the briefs that were not written now."""
+        if self._script_extended or not needs_longer_script(blueprint, grounding):
+            return blueprint, grounding
+        self._script_extended = True
+        others = [b for b in [*kept, *blueprint.creative_briefs] if b.platform != Platform.YOUTUBE]
+        return extend_script(self.deps.grounder, self.deps.client, blueprint, grounding, others, request, context)
+
     def copywriter(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         cfg, r, blueprint = state.config, state.revision_round, state.blueprint
         assert blueprint is not None
@@ -445,6 +458,9 @@ class Studio:
         with studio_writer(grounder, mode, self.unsupported_features(state), kept_ctas):
             source = blueprint if r == 0 else _sub_blueprint(blueprint, [p.value for p in targets])
             revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
+            revised, grounding = self.longer_script(
+                revised, grounding, [b for b in blueprint.creative_briefs if b.platform not in targets], cfg.request,
+                self.writer_context(state, [Platform.YOUTUBE], rewrite=False))
         snapshot = GroundingSnapshot.from_grounding(grounding)
         if r == 0:
             new_blueprint, merged = revised, snapshot

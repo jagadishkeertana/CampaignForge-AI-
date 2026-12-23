@@ -23,7 +23,7 @@ from .facts import (BRAND, FACTS, PLAYBOOK, BrandRules, Fact, blocked_names, doc
                     restricted_pages)
 from .ingest import load_folder, split_sentences
 from .keep import Keep, covered
-from .screen import has_emoji, normalise_copy, screen, strip_emoji
+from .screen import has_emoji, normalise, normalise_copy, screen, strip_emoji
 from .store import HybridIndex
 from .topics import find_banned_topic, priced_plan_names
 from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
@@ -756,7 +756,7 @@ class BrandGrounder:
         if checker is not None and copy is not None and not body and not cited_lines:
             result.warnings.append(f"{name}: no written line passed the copy checks; "
                                    "safe template text was used.")
-        body = body[:4] or [safe(SAFE_BODY)]
+        body = body or [safe(SAFE_BODY)]
 
         allowed = {f.fact_id: f for f in result.facts if not f.negated}
         wanted = copy.fact_ids if copy else list(allowed)[:2]
@@ -789,7 +789,11 @@ class BrandGrounder:
             hook = accept("hook", copy.hook if copy else "", SAFE_HOOK)
             seconds = f"first {rules.hook_seconds} seconds" if rules.hook_seconds else "opening"
             lines.append(f"Hook ({seconds}): {hook}")
-        if checker is not None:  # cited mode: full sentences, one per line
+            body = [b for b in body if normalise(b) != normalise(hook)]   # said once, on the hook line
+        body = body[:4]
+        if not body:
+            pass    # only the hook was repeated: the product lines follow it, no template is added
+        elif checker is not None:  # cited mode: full sentences, one per line
             lines.append("\n".join(end_sentence(b) for b in body))
         else:
             lines.append(" ".join(body))

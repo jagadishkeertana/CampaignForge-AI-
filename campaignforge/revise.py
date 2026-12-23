@@ -189,9 +189,12 @@ def revise_campaign(
     client, conversation: ConversationMemory, instruction: str, *, grounder: BrandGrounder | None,
     image_provider=None, logo_path: Path | None = None, brand_color: str = DEFAULT_BRAND_COLOR,
     queue: PublishQueue | None = None, memory: BrandMemory | None = None, now=utc_now, tz=None,
-    guidance: Callable[[list[str]], Sequence[str]] | None = None, write_files: bool = True,
+    guidance: Callable[[list[str]], Sequence[str]] | None = None,
+    after_copy: Callable[..., tuple[CampaignBlueprint, Grounding]] | None = None, write_files: bool = True,
 ) -> ReviseResult:
     """`guidance`: extra writer context for the platforms being rewritten (the studio's formats).
+    `after_copy(revised, grounding, kept briefs, request, context)`: may replace checked copy and its
+    evidence before anything is made from it (the studio's longer YouTube script).
     `write_files=False`: the caller writes the campaign's files; only banners and queued posts
     are updated here."""
     ref = conversation.state.campaign
@@ -247,6 +250,9 @@ def revise_campaign(
         try:
             revised, grounding = grounder.ground(client, _sub_blueprint(blueprint, plan.platforms),
                                                  ref.request, context)
+            if after_copy is not None:
+                revised, grounding = after_copy(
+                    revised, grounding, [b for p, b in old.items() if p not in plan.platforms], ref.request, context)
         except RagError as exc:
             raise CampaignError(str(exc)) from exc
         finally:

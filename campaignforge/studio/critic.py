@@ -77,7 +77,7 @@ from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platf
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_AIM_WORDS, SCRIPT_MIN_WORDS
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
-from campaignforge.studio.formats import headline_problem
+from campaignforge.studio.formats import headline_problem, normalise
 from campaignforge.tools.budget import SPLIT_MATCH_PCT, StatedSplit, stated_split
 from campaignforge.studio.preflight import campaign_words_only
 from campaignforge.studio.rubric import FIX_CAP_RULE, NON_ACTIONS, cap_for_fixes, cta_level, shared_anchors
@@ -729,7 +729,6 @@ def check_product_line(report: HardCheckReport, state: CampaignState, brief: Cre
 
 
 # ---------- implied_claim ----------------------------------------------------------------
-_PUNCT = re.compile(r"[^\w\s]")
 _REMOVAL = re.compile(r"\b(remove|delete|drop|cut|omit|strip|take out)\b", re.IGNORECASE)
 _EVIDENCE = re.compile(r"\b(pric\w*|cost\w*|fact\w*|claims?|cit(?:e|ed|ation)s?|integrat\w*|"
                        r"unverified|unauthori[sz]ed|unsupported|verified)\b", re.IGNORECASE)
@@ -739,11 +738,6 @@ FIELD_LABELS = {  # how each field shows up in the platform's deliverable
     Platform.YOUTUBE: {"headline": "headline / thumbnail / on-screen text", "hook": "5-second hook",
                        "post text": "voiceover"},
 }
-
-
-def normalise(text: str) -> str:
-    """Casefold, hyphens and punctuation to spaces, single spaces ("High-quality" = "high quality")."""
-    return " ".join(_PUNCT.sub(" ", text.replace("_", " ")).casefold().split())
 
 
 def contains(haystack: str, needle: str) -> bool:

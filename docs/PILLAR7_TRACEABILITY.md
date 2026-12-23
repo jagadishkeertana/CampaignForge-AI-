@@ -158,7 +158,8 @@ Tavily credits per run with three platforms (one basic search = 1 credit): norma
 use at most 7 turns for research (was 5), never more than 8.
 
 4 = blueprint + copy writer + one rewrite of rejected lines + critic. Research adds only its
-agent turns; reshaping the notes is done in code, with no LLM call.
+agent turns; reshaping the notes is done in code, with no LLM call. One more writer call, at most once per
+run, when the checked YouTube script has under 45 spoken words (campaignforge/studio/lengthen.py).
 
 ## Live checks still to run (they call Gemini, DuckDuckGo or Cloudflare)
 

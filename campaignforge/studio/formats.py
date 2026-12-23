@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from campaignforge.orchestrator import strip_citations
-from campaignforge.rag.screen import normalise_copy
+from campaignforge.rag.screen import normalise, normalise_copy
 from campaignforge.schemas.blueprint import CreativeBrief, Platform
 
 SCRIPT_SECONDS = 30
@@ -170,9 +170,10 @@ def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
 
     Every cited line is spoken, one beat each with its own source. The first always is; the next
     ones only while the script stays within the word budget and the seconds (else they are only in
-    the video description)."""
+    the video description). A body sentence that repeats the hook is not spoken a second time."""
     parts = split_post(brief.primary_text)
-    hook, problem = parts.hook or brief.headline, " ".join(parts.body)
+    hook = parts.hook or brief.headline
+    problem = " ".join(s for s in parts.body if normalise(s) != normalise(hook))
     latest = max(CTA_START_S, SCRIPT_SECONDS - max(1, _seconds(brief.cta)))   # when the CTA must start
     proofs = parts.cited[:1]
     for line in parts.cited[1:]:
