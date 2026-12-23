@@ -58,13 +58,40 @@ def test_every_row_names_existing_code_and_existing_tests():
             assert name in defined[path], f"row {number}: {path}::{name} does not exist"
 
 
+def docker_problem(number: int, status: str, doc: str) -> str | None:
+    """Why a Docker row may not have this status. It may say NOT VERIFIED, or name a dated live run
+    whose evidence entry has the date, the build and a container check without failures."""
+    if status == DOCKER_STATUS:
+        return None
+    live = LIVE.fullmatch(status)
+    if live is None:
+        return f"row {number} claims Docker is {status!r}"
+    entries = re.split(r"^- ", doc.split("## Live evidence", 1)[-1].split("\n## ", 1)[0], flags=re.MULTILINE)
+    entry = " ".join(next((e for e in entries if e.startswith(f"Row {number},")), "").split())
+    missing = [w for w in (live.group(1), "docker build", "check_docker.py") if w not in entry]
+    if not re.search(r"\b[1-9]\d* passed, 0 failed\b", entry):
+        missing.append("N passed, 0 failed")
+    return f"row {number}: evidence lacks {missing}" if missing else None
+
+
 def test_docker_is_not_claimed_verified_without_a_run():
+    text = DOC.read_text(encoding="utf-8")
     docker = [r for r in rows() if "dockerfile builds and runs" in r[1].casefold()]
-    assert len(docker) == 1 and docker[0][4] == DOCKER_STATUS
-    # Docker appears nowhere as verified, and every Docker-file row is marked NOT VERIFIED.
+    assert len(docker) == 1
     for number, clause, code, _, status in rows():
         if any(c in ("Dockerfile", ".dockerignore", "docker-compose.yml") for c in code):
-            assert status == DOCKER_STATUS, f"row {number} claims Docker is {status!r}"
+            assert docker_problem(number, status, text) is None
+
+
+def test_docker_claims_without_full_evidence_are_refused():
+    live = "verified live (2026-12-22)"
+    good = '## Live evidence\n\n- Row 25, Docker (2026-12-22): `docker build`, check_docker.py: "14 passed, 0 failed"\n'
+    assert docker_problem(25, live, good) is None and docker_problem(25, DOCKER_STATUS, "") is None
+    assert docker_problem(25, "verified offline", good)
+    assert docker_problem(25, "verified live (2026-12-23)", good)
+    for bad in ("", good.replace("Row 25", "Row 26"), good.replace("docker build", "read the file"),
+                good.replace("0 failed", "1 failed"), good.replace("14 passed", "0 passed")):
+        assert docker_problem(25, live, bad), bad
 
 
 def test_live_rows_have_evidence_in_the_doc():

@@ -14,7 +14,8 @@ Status values:
 - **needs live check**: the offline tests pass, but the current code has not been run against
   the real service (Gemini, DuckDuckGo, Cloudflare FLUX); run the live commands below.
 - **verified live (date)**: a live run on that date showed it; the evidence is under "Live evidence".
-- **NOT VERIFIED (build planned after live testing)**: Docker rows. The image has never been built.
+- **NOT VERIFIED (build planned after live testing)**: allowed for Docker rows only; no row uses it now. A Docker row may say verified live only
+  with an evidence entry that names the build and the check result.
 
 | # | Clause | Code | Tests | Status |
 | --- | --- | --- | --- | --- |
@@ -42,7 +43,7 @@ Status values:
 | 22 | UI: Streamlit shows banners side by side with copy, slides, script, research notes and schedule; banners are not re-downloaded on each poll | ui/streamlit_app.py | tests/test_pillar7_requirements.py::test_ui_shows_slides_script_research_and_schedule_and_caches_banners | verified offline |
 | 23 | UI: zip with banners/, copy_deck.md, schedule.csv | campaignforge/studio/graph.py (write_kit), campaignforge/api/app.py (kit) | tests/test_pillar7_requirements.py::test_zip_has_three_banners_at_platform_sizes_plus_deck_and_schedule, tests/test_api.py::test_create_poll_to_done_and_download_the_kit | verified offline |
 | 24 | Efficiency: research adds only its agent turns; research-off calls unchanged | campaignforge/orchestrator.py (research) | tests/test_research_sections.py::test_llm_call_budget_per_run, tests/test_research_fallback.py::test_llm_calls_per_run_are_unchanged_when_every_search_is_empty | verified offline |
-| 25 | Dockerfile builds and runs: python:3.11-slim, non-root user, no .env in the image, bold font installed, ports 8000/8501 | Dockerfile, .dockerignore, docker-compose.yml | tests/test_docker_files.py::test_base_image_user_and_ports, tests/test_docker_files.py::test_bold_font_for_the_banners_is_installed, tests/test_docker_files.py::test_no_env_file_reaches_the_image, tests/test_docker_files.py::test_outputs_writable_by_the_app_user_only, tests/test_docker_files.py::test_compose_passes_keys_at_run_time_and_mounts_outputs | NOT VERIFIED (build planned after live testing) |
+| 25 | Dockerfile builds and runs: python:3.11-slim, non-root user, no .env in the image, bold font installed, ports 8000/8501 | Dockerfile, .dockerignore, docker-compose.yml | tests/test_docker_files.py::test_base_image_user_and_ports, tests/test_docker_files.py::test_bold_font_for_the_banners_is_installed, tests/test_docker_files.py::test_no_env_file_reaches_the_image, tests/test_docker_files.py::test_outputs_writable_by_the_app_user_only, tests/test_docker_files.py::test_compose_passes_keys_at_run_time_and_mounts_outputs | verified live (2026-12-22) |
 | 26 | Research fix: notes keep bullets under numbered, bold or wrapped headings and wrapped links; a bullet mixing a real and an invented link is dropped | campaignforge/orchestrator.py (shape_research_notes) | tests/test_pillar7_review_fixes.py::test_usual_model_formats_keep_the_bullet_in_its_section, tests/test_pillar7_review_fixes.py::test_bullet_mixing_a_real_and_an_invented_link_is_dropped | verified offline |
 | 27 | Research fix: the model sees short links (https://source/N) and code restores the real URLs in the notes | campaignforge/orchestrator.py (research, shape_research_notes) | tests/test_pillar7_review_fixes.py::test_model_sees_short_links_and_the_notes_show_the_real_url | verified offline |
 | 28 | Images-setting fix: CAMPAIGNFORGE_IMAGES is read from .env as well as the process environment | campaignforge/config.py (Settings.campaignforge_images), campaignforge/api/app.py (default_deps_factory) | tests/test_pillar7_review_fixes.py::test_images_setting_is_read_from_the_env_file | verified offline |
@@ -53,11 +54,47 @@ Status values:
 | 33 | Research provider: Tavily first (TAVILY_API_KEY, one basic-depth request per search, at most 6 per campaign), DuckDuckGo as the backup when Tavily fails or returns nothing; no key gives today's DuckDuckGo searcher; one helper picks it for the studio CLI, the API, run_campaign and check_research.py; the key never reaches errors, logs, warnings, state.json or output files, and the test suite can never send a real Tavily request | campaignforge/tools/search.py (tavily_search, with_backup, choose_searcher, searcher_from_settings), campaignforge/config.py (tavily_api_key), campaignforge/studio/cli.py, campaignforge/api/app.py, campaignforge/run_campaign.py, scripts/check_research.py | tests/test_tavily_research.py::test_success_sends_one_basic_request_with_the_bearer_header_and_maps_the_results, tests/test_tavily_research.py::test_http_errors_become_tool_errors_without_the_key, tests/test_tavily_research.py::test_timeout_is_a_tool_error, tests/test_tavily_research.py::test_garbage_reply_is_a_tool_error, tests/test_tavily_research.py::test_empty_result_is_an_empty_list, tests/test_tavily_research.py::test_failure_or_nothing_usable_falls_back_to_duckduckgo_once, tests/test_tavily_research.py::test_no_key_is_exactly_todays_duckduckgo_searcher, tests/test_tavily_research.py::test_every_entry_point_uses_the_one_helper, tests/test_tavily_research.py::test_key_never_reaches_warnings_logs_state_or_output_files, tests/test_tavily_research.py::test_a_real_tavily_request_fails_the_test_and_cannot_be_swallowed, tests/test_tavily_research.py::test_the_suite_never_sees_the_real_key, tests/test_tavily_research.py::test_at_most_six_tavily_requests_per_research_step, tests/test_tavily_research.py::test_llm_calls_per_run_are_unchanged_with_tavily | needs live check |
 | 34 | Competitor source check: with a verified category, a Competitors bullet is kept only if the title or snippet of the result it cites says the category's key phrase (derived from the category, never hardcoded) and names every company the bullet names; all dropped gives "No reliable results found."; no category, no filter. It checks what the source says, not whether the source is right | campaignforge/orchestrator.py (category_phrase, bullet_names, competitor_source_ok, shape_research_notes accept) | tests/test_tavily_research.py::test_research_keeps_only_competitors_whose_source_shows_the_category, tests/test_tavily_research.py::test_competitor_source_ok, tests/test_tavily_research.py::test_every_competitor_dropped_gives_no_reliable_results, tests/test_tavily_research.py::test_without_a_verified_category_competitors_are_not_filtered, tests/test_tavily_research.py::test_category_phrase_is_derived_from_the_verified_category, tests/test_tavily_research.py::test_stage_research_filters_with_the_grounding_category | verified offline |
 | 35 | Research: a section whose searches all came back empty (or failed) gives the visible warning "Research: no results for <section>; the search engines may be blocking requests."; the run completes and no trend is invented; web text still never reaches the ad copy | campaignforge/orchestrator.py (research warn, stage_research, NO_RESULTS_WARNING) | tests/test_tavily_research.py::test_empty_searches_give_a_warning_per_empty_section_and_never_invent_a_trend, tests/test_tavily_research.py::test_no_warning_when_the_search_found_something, tests/test_tavily_research.py::test_failed_search_counts_as_empty_and_stage_research_returns_the_warning, tests/test_tavily_research.py::test_studio_shows_the_warning_and_completes_when_every_search_is_empty, tests/test_tavily_research.py::test_tavily_research_text_never_reaches_the_ad_copy | verified offline |
+| 36 | Phase B fix 1: the shared rubric, writer prompt and critic ask for a specific CTA whose examples pass the copy checker | campaignforge/studio/rubric.py (CTA_ANCHOR), campaignforge/rag/pipeline.py | tests/test_phase_b_cta.py::test_every_specific_cta_example_passes_the_checker_and_scores_specific, tests/test_phase_b_cta.py::test_writer_prompt_asks_for_a_specific_cta_within_the_uncited_rules, tests/test_phase_b_cta.py::test_specific_version_of_the_preferred_cta_passes_and_the_rejected_ones_still_fail | verified live (2026-12-22) |
+| 37 | Phase B fix 2: the critic no longer asks for lines the writer may not write, so a revision can be followed. It does not rescue every asset (see the live evidence) | campaignforge/studio/critic.py (vet_fixes, CRITIC_SYSTEM) | tests/test_phase_b_loop.py::test_v3_suggestions_the_writer_could_not_follow_are_dropped, tests/test_phase_b_loop.py::test_followable_fixes_and_references_reach_the_writer_unchanged, tests/test_phase_b_loop.py::test_critic_prompt_states_the_writer_rules_for_suggestions | verified offline |
+| 38 | Phase B fix 3: competitor names are read correctly and an empty research section says why | campaignforge/orchestrator.py (bullet_names, stage_research) | tests/test_phase_b_research.py::test_a_verb_opening_the_description_is_not_a_company, tests/test_phase_b_research.py::test_unsupported_or_non_company_bullets_are_still_dropped, tests/test_phase_b_research.py::test_each_kind_of_empty_section_is_explained, tests/test_phase_b_research.py::test_both_uis_show_the_reason | verified live (2026-12-22) |
+| 39 | Phase B fix 4: the same headline never passes on two platforms (exact text, ignoring case and punctuation; near-duplicates pass) | campaignforge/studio/critic.py (DUPLICATE_HEADLINE_CAP), campaignforge/rag/pipeline.py | tests/test_phase_b_headlines.py::test_critique_caps_the_duplicate_below_the_pass_mark_with_a_fix, tests/test_phase_b_headlines.py::test_the_v3_run_would_have_been_caught, tests/test_phase_b_headlines.py::test_template_headlines_differ_per_platform_and_pass_every_check | verified offline |
+| 40 | Phase B fix 5: a missing requested feature names a feature, not words about the campaign | campaignforge/studio/critic.py (missing_features) | tests/test_phase_b_features.py::test_campaign_words_are_not_a_missing_feature, tests/test_phase_b_features.py::test_real_fake_features_are_still_reported | verified offline |
+| 41 | Phase B fix 6: a critic suggestion that breaks the copy rules is dropped, recorded as a warning and never reaches the writer | campaignforge/studio/critic.py (vet_fixes) | tests/test_phase_b_cta.py::test_critique_drops_suggestions_the_checker_rejects_and_keeps_good_ones, tests/test_phase_b_cta.py::test_studio_loop_warns_and_keeps_rejected_suggestions_from_the_writer | verified live (2026-12-22) |
+| 42 | Phase B fix 7: the eval manifest records uncommitted files and a hash of the code | campaignforge/evals/run.py | tests/test_phase_b_manifest.py::test_manifest_records_files_and_hash_next_to_commit, tests/test_phase_b_manifest.py::test_scoring_does_not_read_the_new_fields | verified live (2026-12-22) |
+| 43 | Phase C fixes 8 and 8b: the schedule follows the split the request states; a quote from the blueprint counts only once code finds it in the request | campaignforge/tools/budget.py (detect_split, verify_quote, split_for_request), campaignforge/orchestrator.py (split_decision), scripts/check_split.py | tests/test_phase_c_split.py::test_the_v3_blueprints_now_get_a_schedule_that_follows_the_request, tests/test_phase_c_split.py::test_studio_schedule_follows_the_request_and_the_critic_passes_it, tests/test_phase_c_split_8b.py::test_every_phrasing_names_the_lead_platform, tests/test_phase_c_split_8b.py::test_a_quote_that_fails_verification_is_not_used_and_is_reported | verified live (2026-12-22) |
+| 44 | Phase C fix 9: every banner carries the logo watermark; a missing logo is a warning, not an error | campaignforge/tools/banner.py, campaignforge/config.py, scripts/make_logo.py | tests/test_phase_c_logo.py::test_studio_banners_carry_the_logo, tests/test_phase_c_logo.py::test_studio_with_a_missing_logo_finishes_with_a_warning, tests/test_phase_c_logo.py::test_api_passes_the_logo_setting | verified live (2026-12-22) |
+| 45 | Phase C fix 10: CTAs are specific and different on every platform; a rejected CTA never becomes the bare "Book a demo" while a specific version passes | campaignforge/rag/pipeline.py (cta_versions, SAFE_CTAS), campaignforge/studio/critic.py (DUPLICATE_CTA_CAP), scripts/check_run.py | tests/test_phase_c_cta.py::test_rejected_ctas_become_three_different_specific_ones, tests/test_phase_c_cta.py::test_duplicate_cta_is_capped_with_a_fix_naming_the_other_platform, tests/test_phase_c_cta.py::test_check_run_cta_row | verified live (2026-12-22) |
+| 46 | Phase C fix 11: the budget and duration are never invented; the defaults are $5,000 and 14 days, listed as assumptions, and the entered value wins over the request | campaignforge/campaign_terms.py, campaignforge/orchestrator.py (campaign_terms_for), ui/streamlit_app.py | tests/test_phase_c_terms.py::test_no_amount_anywhere_uses_the_defaults_and_says_so, tests/test_phase_c_terms.py::test_amount_only_in_the_request_is_enforced_on_the_blueprint, tests/test_phase_c_terms.py::test_form_and_request_disagree_the_form_wins_with_a_warning, tests/test_phase_c_terms.py::test_replay_of_the_live_run | verified live (2026-12-22) |
+| 47 | Phase C fix 12: the critic cannot send a specific CTA back to a bare generic one | campaignforge/studio/critic.py (generic_cta_suggestion, vet_fixes) | tests/test_phase_c_generic_cta.py::test_a_generic_replacement_is_dropped, tests/test_phase_c_generic_cta.py::test_other_fixes_are_kept, tests/test_phase_c_generic_cta.py::test_replay_of_the_live_runs | verified offline |
+| 48 | Proof Desk: the web UI is served beside the unchanged API and shows each citation beside its line | ui/server.py | tests/test_web_ui.py::test_the_api_contract_is_unchanged, tests/test_web_ui.py::test_a_real_run_shows_every_citation_beside_its_line, tests/test_web_ui.py::test_the_page_calls_only_routes_the_api_has | verified offline |
 
-Row 25: the tests check only what the files say. The image has never been built or started;
-the build is planned after live testing. The checks still to run are listed below.
+Row 25: the tests check only what the files say. The build and the container checks are under
+"Live evidence". Rows 36-47 are the Phase B and C fixes, made after the v3 benchmark.
 
 ## Live evidence
+
+- Row 25, Docker (2026-12-22): `docker build` of the current code (commit 17534aa) finished, and
+  `outputs\check_docker.py` on that image gave "14 passed, 0 failed": /health with the RAG index found,
+  bad budget refused with 422, uid 10001, no .env file and no keys in the image, DejaVu Sans Bold loaded,
+  three banners at the right sizes, outputs writable, Streamlit up and reaching the API. That check makes
+  no LLM or image call. Real campaigns in containers: the `docker compose` API logged three accepted
+  campaigns on 2026-12-22 using an earlier image, built before Phase C fix 12.
+- Row 36, Row 45, CTAs (2026-12-22): CTA specificity is 100% in both modes in `docs/BENCHMARK_v4.md`, against
+  0% in `docs/BENCHMARK.md` (v3). `scripts\check_run.py` passes "CTAs: specific and all different" on
+  `outputs\api\20261222-072703-00e58443476d` and `outputs\api\20261222-073056-5cd6ff959c23`.
+- Row 38, research reasons: `outputs\api\20261222-073458-dda86a9813b6` has no competitors and its warning
+  names the two left out (Monday.com, Wrike) and why.
+- Row 41, dropped suggestion: `outputs\api\20261222-073056-5cd6ff959c23` warns that the reviewer's headline
+  'Manage operations with connected tools' was dropped because it fails the copy checks.
+- Row 42, manifest: `outputs\v4check\manifest.jsonl` lists the uncommitted files beside the commit.
+- Row 43, budget split: `scripts\check_split.py` gives 0/12 on `outputs\v3` and 4/4 on `outputs\v4check`.
+- Row 44, logo: `scripts\check_run.py` passes "banner has logo watermark" for every platform on the three
+  `outputs\api\20261222-*` runs.
+- Row 46, defaults: `outputs\api\20261222-073458-dda86a9813b6` ("Launch Zentrova Flow on TikTok and
+  LinkedIn.") used $5,000 and 14 days and lists both as assumptions.
+- Rows 37 and 47, not proven live: in `outputs\v4check`, tb-realloc-linkedin (loop) still ended with YouTube
+  at 7 after 2 rounds, its description being the template. No run in `outputs\v4check` or `outputs\break3`
+  recorded a dropped generic CTA, so fix 12 has not been seen acting live.
 
 - Rows 33-35, DuckDuckGo evidence for the Tavily change (2026-12-18, `ddgs` only; no Gemini and no
   Tavily call was made): on this machine DuckDuckGo's own engine answered HTTP 202 (blocked) to
@@ -128,10 +165,11 @@ python -m uvicorn campaignforge.api.app:app --port 8000
 python -m streamlit run ui\streamlit_app.py
 ```
 
-## Docker checks (NOT VERIFIED: build planned after live testing)
+## Docker checks (to repeat; last run 2026-12-22, see Row 25 above)
 
 ```
 docker build -t campaignforge .
+.venv\Scripts\python outputs\check_docker.py
 docker run -d --name cf_p7_check -p 8000:8000 -v "%cd%\outputs:/app/outputs" campaignforge
 curl http://localhost:8000/health
 docker exec cf_p7_check id -u
@@ -142,5 +180,6 @@ docker exec cf_p7_check sh -c "timeout 20 python -m streamlit run ui/streamlit_a
 docker rm -f cf_p7_check
 ```
 
+`outputs\check_docker.py` is not in Git (outputs is ignored); the other commands check the same things by hand.
 Expected: `{"ok":true,"busy":false,"rag_index":true}`, a uid that is not 0, `0`,
 `('DejaVu Sans', 'Bold')`, `writable`, and Streamlit's "You can now view your Streamlit app" line.

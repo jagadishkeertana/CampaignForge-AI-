@@ -17,7 +17,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: n
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (1581 passed on 2026-12-18, all offline with fakes; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (1979 passed on 2026-12-22, all offline with fakes; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 
@@ -29,12 +29,15 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: n
 - `campaignforge/rag/`: ingest (sentence chunker, header removal), BM25 + FAISS + RRF (`store.py`), banned-topic lexicon (`topics.py`), facts and claim gate (`facts.py`, `screen.py`, `pipeline.py`), `evaluate.py`, `sample_corpus.py`.
 - `campaignforge/memory/`: long-term brand rules (SQLite), short-term session memory, rule parser. `campaignforge/revise.py`: targeted multi-turn edits.
 - `campaignforge/studio/` (Week 2, the only place langgraph is imported): `state.py`, `limits.py`, `critic.py` (hard checks + one LLM rubric call), `rubric.py` (anchors shared with the judge, fix cap 9, `cta_level`), `formats.py` (LinkedIn post, Instagram carousel, YouTube 30s script from verified lines), `graph.py` (supervisor graph, pure `decide()`/`route()`, transient-only retries), `preflight.py` (platform/budget/days/output-dir checks before any LLM call), `cli.py`.
-- `campaignforge/evals/` (Pillar 6): `schema.py` (`GoldenScenario`), `scenarios/*.json` (30), `metrics.py` (deterministic, no LLM), `judge.py` (one blind call per run, anchored rubric, status ok/pending/failed), `judge_check.py` (8 calibration assets), `ratelimit.py` (daily vs temporary, 60/120/300/600 s backoff, 30 min cap), `run.py` (interleaved, resumable, degraded-run redo), `report.py` (docs/BENCHMARK.md + benchmark.csv), `cli.py`.
+- `campaignforge/evals/` (Pillar 6): `schema.py` (`GoldenScenario`), `scenarios/*.json` (30), `scenarios_break/*.json` (10), `metrics.py` (deterministic, no LLM), `judge.py` (one blind call per run, anchored rubric, status ok/pending/failed), `judge_check.py` (8 calibration assets), `ratelimit.py` (daily vs temporary, 60/120/300/600 s backoff, 30 min cap), `run.py` (interleaved, resumable, degraded-run redo), `report.py` (docs/BENCHMARK.md + benchmark.csv), `cli.py`.
 - `campaignforge/api/app.py` (Pillar 7): FastAPI. POST /campaigns (CLI preflight, 422 + message), GET /campaigns/{id} (status, current agent, events, copy, citations, research, schedule), /kit, /banners/{name}, /health; one run at a time; `CAMPAIGNFORGE_IMAGES` from the environment or `.env`.
 - `ui/streamlit_app.py`: Streamlit client of the API (`CAMPAIGNFORGE_API_URL`, default http://localhost:8000): form, progress polled every 2 s, banners beside their copy, research notes, schedule, zip download; banners cached with `st.cache_data`.
-- `Dockerfile` (python:3.11-slim, non-root `app`, fonts-dejavu-core, ports 8000/8501), `docker-compose.yml` (api + ui, `.env` at run time, `./outputs` mounted), `.dockerignore`. Never built yet.
+- `Dockerfile` (python:3.11-slim, non-root `app`, fonts-dejavu-core, ports 8000/8501), `docker-compose.yml` (api + Streamlit ui, `.env` at run time, `./outputs` mounted), `.dockerignore`. Built and checked 2026-12-22; stop anything on ports 8000/8501 first.
+- `ui/server.py` + `ui/web/`: Proof Desk, a web UI served by the same process as the API (not in Docker compose).
+- `campaignforge/campaign_terms.py`: reads the budget and duration from the request, applies the defaults; no LLM.
+- `scripts/check_run.py` (one finished run, point by point), `scripts/check_split.py` (budget split per benchmark), `scripts/make_logo.py`: no LLM calls.
 - `scripts/check_flux.py`: one live FLUX image to `outputs\flux_check.png`; prints size or a one-line error, never keys.
-- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`, `docs/WEEK2_PLAN.md`, `docs/BENCHMARK.md`, `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md` (each has a test that fails if a listed test is missing).
+- Docs: `README.md`, `docs/RAG.md`, `docs/MEMORY.md`, `docs/WEEK2_PLAN.md`, `docs/BENCHMARK.md` (v3), `docs/BENCHMARK_v4.md`, `docs/BREAKPOINTS.md`, `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md` (each has a test that fails if a listed test is missing).
 
 ## Commands
 ```
@@ -52,20 +55,24 @@ python -m campaignforge.evals report --in outputs\eval1
 python -m campaignforge.evals rejudge --in outputs\eval1
 python -m campaignforge.evals judge-check
 python -m uvicorn campaignforge.api.app:app --port 8000
+python -m uvicorn ui.server:app --port 8000        (API + Proof Desk)
 python -m streamlit run ui\streamlit_app.py
+python scripts\check_run.py outputs\api\<run>
+python scripts\check_split.py outputs\v4check
 python scripts\check_flux.py
-docker compose up --build        (NOT VERIFIED: the image has never been built)
+docker compose up --build
 ```
 
-## Status (2026-12-18)
-- Pillars 1-7 built. Pillars 1-6 are committed (latest 8756353). Pillar 7 is uncommitted: `campaignforge/api/`, `ui/`, Docker files, `scripts/check_flux.py`, three-section research, FLUX designer tests, and the reviewer's fixes (research links, `CAMPAIGNFORGE_IMAGES` from `.env`, empty-headline cap of 7).
-- Verified offline: 1581 tests pass (2026-12-18, after the research fixes: one code-built fallback per empty search, product category from verified facts, PILLAR7 rows 31-32; then Tavily first with DuckDuckGo backup, competitor source check, empty-section warning, rows 33-35). Tavily is NOT VERIFIED live. Evals build StudioDeps without a searcher, so the benchmark still uses DuckDuckGo only. Clause-to-test maps: `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md`.
-- Verified live (Gemini `gemini-3.5-flash-lite`): Week 1 runs, RAG eval (hybrid hit@1 0.93, recall@5 1.00), memory across sessions, revise; studio loop `outputs\studio3`; benchmark v2 in `docs/BENCHMARK.md` (`outputs\eval2`, 32 runs, before the v3 fixes). FLUX: `scripts\check_flux.py` saved one 1024x1024 image (`outputs\flux_check.png`). Studio with web research `outputs\p7_live`: 3 research sections, 1 revision round, LinkedIn 8, Instagram 9, YouTube 8, all pass; placeholder banners (not FLUX); run before the headline fix (its YouTube headline was "Watch now").
-- Live UI run with FLUX banners: `outputs\api\20261218-093223-4769dc08100d`, 1 revision round, all 9/10; Platform trends empty (`scripts\check_research.py` traces why).
-- Docker: NOT VERIFIED. The image has never been built; build planned after live testing.
-- v3 benchmark: `outputs\eval3` holds 1 of 60 runs (started 2026-12-18 on 8756353, then stopped); `outputs\break3` not run. Rerun both on the final commit.
-- Pending, in order: (1) second live UI run (headlines, Platform trends), (2) Docker build and container checks, (3) v3 benchmark, (4) README, (5) 5-minute video, (6) GitHub push (repo jagadishkeertana/CampaignForge-AI-). Also open: `docs/RAG.md` and `docs/MEMORY.md` do not yet describe cited copy mode.
-- Benchmark rule: once the v3 benchmark starts, no changes to `campaignforge/` until it finishes.
+## Status (2026-12-22)
+- Pillars 1-7 and the Phase B and C fixes are built and committed on branch `phase-b-fixes` (latest 17534aa). Uncommitted: README.md, CLAUDE.md, docs/PILLAR7_TRACEABILITY.md, tests/test_pillar7_traceability.py.
+- Phase B (after v3): specific CTAs, critic suggestions checked by our own copy rules, duplicate headlines, research reasons, eval manifest. Phase C: budget split follows the request (8, 8b), logo watermark (9), different CTA per platform (10), code defaults $5,000 / 14 days (11), no generic CTA suggestions (12). Clause-to-test maps: `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md` (rows 36-47 are Phase B/C, 48 Proof Desk).
+- Benchmarks (Gemini `gemini-3.5-flash-lite`): v3 is the main one, `docs/BENCHMARK.md` (`outputs\v3`, 180 runs, before Phase B/C). `docs/BENCHMARK_v4.md` (`outputs\v4check`, 20 runs, n=1 per mode) checks the fixes: CTA specificity 0% -> 100%, budget follows the request 0/12 -> 4/4 (`scripts\check_split.py`). `docs/BREAKPOINTS.md` (`outputs\break3`): 10 inputs, all as expected. Never compare v3 and v4 judge scores: the CTA anchor changed.
+- Docker: verified 2026-12-22. A fresh build of 17534aa passed `outputs\check_docker.py` (14 passed, 0 failed); three live campaigns ran in the compose containers on an earlier image.
+- Live UI runs with FLUX banners and the logo: `outputs\api\20261222-072703-00e58443476d` (all posts passed) and `-073056-` (Instagram and YouTube stayed at 6, needs review).
+- NOT VERIFIED live: fix 12 acting on a real critic reply; Tavily (traceability row 33).
+- Known limits: README section 6.
+- Pending: (1) README screenshot at `docs/images/campaignforge-review.png`, (2) 5-minute video, (3) GitHub push (repo jagadishkeertana/CampaignForge-AI-). Also open: `docs/RAG.md` and `docs/MEMORY.md` do not yet describe cited copy mode.
+- Benchmark rule: while a benchmark is running, no changes to `campaignforge/`.
 - Leftovers to delete: `campaignforge/pillar3_update/`, `campaignforge/review.py.bak`, `probe_embed.py` (gitignored). Sample product "Zentrova" collides with a real company name; consider renaming.
 
 ## How to work with me

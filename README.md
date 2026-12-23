@@ -1,7 +1,75 @@
 # CampaignForge AI
 
-Turns one request into campaign copy, banners, a budget schedule and a queue of posts that
-wait for your approval.
+## 1. What it does
+
+One prompt in, a reviewed campaign kit out:
+
+> Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube
+
+- **Research**: competitors, audience pain points and platform trends, each with its source link.
+- **Cited copy**: a LinkedIn post, an Instagram carousel and a YouTube script. Every product line cites
+  a brand document (`[Doc Name, Page X]`) and is checked against it.
+- **Banners**: one per platform size, with a FLUX background (or an offline placeholder), headline, CTA
+  and logo watermark.
+- **Budget schedule**: day-by-day spend that adds up to the budget exactly.
+- **Approval queue**: posts that pass the critic wait for a person. Publishing is a local mock outbox.
+
+Zentrova Flow is a fictional sample product.
+
+![CampaignForge review screen](docs/images/campaignforge-review.png)
+
+*Placeholder: add the screenshot at `docs/images/campaignforge-review.png`.*
+
+## 2. Architecture
+
+```mermaid
+flowchart TD
+    UI["Streamlit / Proof Desk"] --> API["FastAPI"]
+    CLI["Studio CLI"] --> DIR
+    API --> DIR
+
+    subgraph STUDIO["LangGraph studio (Week 2)"]
+        DIR{{"Creative Director<br/>supervisor"}}
+        WRI["Copy & Scriptwriter"]
+        RES["Market & Trend Researcher"]
+        DES["Visual Designer"]
+        QA["Strategist & QA<br/>schedule + critic"]
+        KIT["Assemble kit"]
+        DIR <--> WRI
+        DIR <--> RES
+        DIR <--> DES
+        DIR <--> QA
+        QA -. "score under 8/10: revise,<br/>up to the round limit" .-> DIR
+        DIR --> KIT
+    end
+
+    RAG[("Brand RAG<br/>BM25 + FAISS, fused with RRF")] --> WRI
+    MEM[("Brand memory<br/>SQLite")] --> WRI
+    MEM --> QA
+    RES --> SEARCH["Search tool<br/>Tavily, then DuckDuckGo"]
+    DES --> BANNER["Banner tool<br/>FLUX or placeholder + Pillow"]
+    QA --> BUDGET["Budget tool<br/>deterministic, whole cents"]
+    KIT --> QUEUE["Publish queue<br/>human approval"]
+```
+
+The Creative Director is plain code (`decide()` in `campaignforge/studio/graph.py`): it picks the next
+worker from typed shared state. The writer runs before the researcher, so web text cannot reach the ad
+copy. The critic combines hard checks in code with one LLM rubric call. An asset under 8/10 goes back to
+the writer; one that still fails after the last round is marked for human review and is not queued.
+
+| Part | Modules | Rule |
+| --- | --- | --- |
+| Week 1 | `llm/`, `schemas/`, `tools/`, `rag/`, `memory/`, `orchestrator.py`, `campaign_agent.py`, `run_campaign.py`, `revise.py`, `review.py` | Official SDKs only: no LangChain, LangGraph or LlamaIndex |
+| Week 2 | `studio/` (LangGraph), `evals/`, `api/` (FastAPI), and `ui/` (Streamlit and Proof Desk) | Only `studio/` may import LangGraph |
+
+Modules are under `campaignforge/`, except `ui/`. `tests/test_week1_boundary.py` enforces the import rule.
+More detail: [docs/RAG.md](docs/RAG.md) and [docs/MEMORY.md](docs/MEMORY.md).
+
+## 3. Setup
+
+Commands are for Windows CMD with Python 3.11.
+
+**Install**
 
 ```cmd
 python -m venv .venv
@@ -9,26 +77,173 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env
 notepad .env
-python -m campaignforge.rag.sample_docs
-python -m campaignforge.rag.cli ingest
-python -m campaignforge.run_campaign "Launch a 2-week lead-gen campaign for Zentrova Flow"
-python -m campaignforge.run_campaign --provider anthropic "Launch a 2-week lead-gen campaign for Zentrova Flow"
-python -m campaignforge.review
 ```
 
-Zentrova Flow is a fictional sample product. See [docs/RAG.md](docs/RAG.md) for brand
-documents, citations and claim rules. Tests: `python -m pytest -q`.
+| Key in `.env` | Needed? |
+| --- | --- |
+| `GEMINI_API_KEY` | **Required**: writes the copy by default, and always makes the RAG embeddings |
+| `ANTHROPIC_API_KEY` | Optional: only for `--provider anthropic` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Optional: only for FLUX banners |
+| `TAVILY_API_KEY` | Optional: without it, research uses DuckDuckGo only |
+| `OPENAI_API_KEY` | Not used yet |
 
-## LLM providers
+**Build the brand index** from the PDFs in `data/brand_docs` (calls Gemini for embeddings):
 
-`DEFAULT_PROVIDER` in `.env` picks the model that writes the campaign: `gemini`
-(`GEMINI_MODEL`) or `anthropic` for Claude (`ANTHROPIC_MODEL`, default `claude-sonnet-5-5`).
-`--provider` overrides it for one run. Put the Claude key in `ANTHROPIC_API_KEY`
-(`CLAUDE_API_KEY` also works). Embeddings for brand RAG always use Gemini.
+```cmd
+python -m campaignforge.rag.cli ingest
+```
 
-## Brand memory (Pillar 4)
+**Run from the command line**, then review the queued posts:
 
-Saved brand rules (`python -m campaignforge.memory add "Never use emojis on LinkedIn"`) apply
-to every later run and override the brand PDFs; `--session NAME` keeps a conversation's
-context across runs. See [docs/MEMORY.md](docs/MEMORY.md).
+```cmd
+python -m campaignforge.studio run --output-dir outputs\demo "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube"
+python -m campaignforge.review --output-dir outputs\demo
+```
 
+Add `--images flux` for FLUX banners or `--no-research` to skip the web. The Week 1 pipeline is
+`python -m campaignforge.run_campaign "..."`.
+
+**Run the API and a UI**. For FLUX banners here, set `CAMPAIGNFORGE_IMAGES=flux` in `.env`.
+
+```cmd
+python -m uvicorn ui.server:app --port 8000
+```
+
+This serves the API and Proof Desk at http://localhost:8000. For Streamlit, leave it running and open a
+second terminal:
+
+```cmd
+.venv\Scripts\activate
+python -m streamlit run ui\streamlit_app.py
+```
+
+**Docker** (API on port 8000, Streamlit on port 8501). First stop anything using port 8501 or 8000, such
+as the two commands above, and build the brand index, because `outputs\` is mounted into the container.
+
+```cmd
+docker compose up --build
+```
+
+Keys are read from `.env` at run time and are not copied into the image. Docker runs Streamlit, not Proof Desk.
+
+## 4. Evaluation
+
+"Single-shot" is one pass with no revision. "Loop" lets the critic send weak assets back. Runs use Gemini
+`gemini-3.5-flash-lite` as writer, critic and judge.
+
+### Main benchmark: v3 (180 runs)
+
+30 scenarios x 2 modes x 3 repeats, so 90 runs per mode. Source for every number in this section:
+[docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+| Metric | Single-shot | Loop |
+| --- | --- | --- |
+| Spec accuracy | 100% (99%-100%) | 100% |
+| Brand compliance | 100% (99%-100%) | 100% |
+| Trap pass rate (n=42 per mode) | 100% | 100% |
+| All deterministic checks pass | 99% | 100% |
+| Critic pass rate (assets) | 66% | 94% |
+| Needs-review assets per run | 0.84 | 0.17 |
+| Judge score /10 | 7.72 | 7.74 |
+| Hallucinated claims per run (judge) | 0.00 | 0.00 |
+| CTA specificity | 0% | 0% |
+| LLM calls per campaign | 4.39 | 6.36 |
+| Cost per campaign | $0.00587 | $0.00847 |
+| Latency p50 | 18s | 24s |
+
+**The loop satisfies the critic, but the independent judge saw no gain.** In the 42 pairs where the loop
+revised something, its judge effect was -0.06 points. Of 70 revised assets, 55 went from fail to pass on the
+critic's own scale.
+
+v3 also exposed two faults: every CTA was generic, and the schedule ignored requests such as "put most of
+the budget into YouTube". Phases B and C fixed these.
+
+### After the Phase B/C fixes: v4 check (n=1 per mode)
+
+10 scenarios, **one run per scenario and mode**. This shows whether the fixes work; it is too small to
+compare the two modes. Sources: v3 from [docs/BENCHMARK.md](docs/BENCHMARK.md), v4 from
+[docs/BENCHMARK_v4.md](docs/BENCHMARK_v4.md), and the budget row from
+`python scripts\check_split.py outputs\v3` and `outputs\v4check`.
+
+| Metric | v3 single | v4 single | v3 loop | v4 loop |
+| --- | --- | --- | --- | --- |
+| Runs counted | 90 | 10 | 90 | 9 |
+| CTA specificity | 0% | 100% | 0% | 100% |
+| Budget follows the request | 0/6 | 2/2 | 0/6 | 2/2 |
+| Critic pass rate (assets) | 66% | 82% | 94% | 96% |
+| Needs-review assets per run | 0.84 | 0.50 | 0.17 | 0.11 |
+| All deterministic checks pass | 99% | 100% | 100% | 100% |
+
+- Across both modes, budget following went from 0/12 to 4/4 runs.
+- One v4 loop run (`trap-voice-cloning`) was degraded and is left out of the averages, hence 9 runs.
+- **Do not compare judge scores between v3 and v4.** The CTA anchor in the rubric changed, so the scale
+  changed. The critic shares that anchor and v4 has fewer scenarios, so read the critic rows with care too.
+  CTA specificity and budget following are measured by code.
+
+### Break points
+
+Single-shot, one counted run per input. All 10 behaved as expected. Sources:
+[docs/BREAKPOINTS.md](docs/BREAKPOINTS.md), and `results.jsonl` and each `schedule.csv` in `outputs\break3`.
+
+| Input | Result |
+| --- | --- |
+| Only the word "campaign" | Refused before any LLM call: request too short |
+| Only TikTok and Facebook | Refused before any LLM call: platforms not supported |
+| $1 budget | Schedule adds up to $1.00 |
+| $10,000,000 budget | Schedule adds up to $10,000,000.00 |
+| $1,234.567 budget | Rounded once; schedule adds up to $1,234.57 |
+| 1 day | 1-day schedule |
+| 90 days | 90-day schedule |
+| Request says 2 weeks, option says 30 days | The option wins: 30-day schedule |
+| Request in Hindi | Finished, all checks pass |
+| Very long request (`brk-request-2000`) | Finished, all checks pass |
+
+The $1,234.567 and 90-day runs were degraded by temporary model errors on the first attempt. The table
+shows their second attempt; both attempts produced an exact schedule.
+
+`outputs\` is not in Git, so the raw runs are only on the machine that made them.
+
+## 5. How budgets are split
+
+The code decides the split and does the arithmetic (`campaignforge/tools/budget.py`):
+
+1. **The request gives percentages**: they are used as given.
+2. **The request says "most to X"**: the model quotes the words that say so, and code checks that the quote
+   really is in the request. Patterns in code also catch common phrasings. The blueprint's split is then used
+   if X has the largest share in it; otherwise X gets an assumed majority, labelled as assumed.
+3. **The request says nothing about the split**: money is shared by cost per lead, from a benchmark snapshot
+   dated 2026-12-11. YouTube has no published cost per lead in it, so it gets a 10% test share.
+
+If no amount or length is given, code uses **$5,000** and **14 days** and lists both as assumptions. An
+amount entered in the form or on the command line wins over the request, with a warning if they differ.
+Click and lead figures are estimates, not results.
+
+## 6. Honest limits
+
+- **Same model family throughout.** The writer, critic and judge are all Gemini, so they may share blind
+  spots. Read judge scores next to the deterministic checks.
+- **Banner quality is not measured.** Benchmark banners use placeholder backgrounds.
+- **The main benchmark predates the latest fixes.** Phase B/C came after v3, and v4 is n=1 per mode.
+- **The loop does not rescue every asset.** In `tb-realloc-linkedin` (v4 loop), YouTube's description fell
+  back to the template "See what fits your team." and the score stayed at 7 after 2 rounds
+  (`outputs\v4check`, [docs/BENCHMARK_v4.md](docs/BENCHMARK_v4.md)).
+- **Duplicate checks match exact text only**, ignoring case and punctuation. The same run has "Where does
+  work get stuck in your department?" on LinkedIn and "Where does work get lost in your department?" on YouTube.
+- **"Most to X" has no exact meaning.** The model chooses the share: `mp-youtube-heavy` gave YouTube 80% in
+  one v4 run and 70% in the other (`scripts\check_split.py outputs\v4check`).
+- **Competitor research is checked against its source, not against reality.** Code confirms that the source
+  names the company and the category, not that the source is right.
+- **Gemini 503s lower quality.** After its retries, the run finishes with template copy or without the
+  rejected lines, and says so in a warning.
+
+## 7. Tests
+
+```cmd
+python -m pytest -q
+```
+
+**1979 tests passed on 2026-12-22**, run as four parallel pytest processes (649 + 391 + 444 + 495).
+
+All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
+requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),
+[Pillar 6](docs/PILLAR6_TRACEABILITY.md) and [Pillar 7](docs/PILLAR7_TRACEABILITY.md).
