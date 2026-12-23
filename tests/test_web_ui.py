@@ -279,3 +279,103 @@ def test_scripted_motion_is_off_when_reduced_motion_is_set():
     for file in (WEB / "js").rglob("*.js"):
         code = file.read_text("utf-8")
         assert code.count(".animate(") == 0 or "reducedMotion()" in code, file.name
+
+
+# ---------- the settings panel of the new campaign form ---------------------------------------
+# Just enough of a page for views/create.js to draw itself in Node (no browser, no packages).
+FAKE_PAGE = """
+class El {
+  constructor(tag) { this.tagName = tag; this.kids = []; this.attrs = {}; this.on = {}; this.className = ''; this.validity = {};
+    this.classList = { toggle() {} }; this.isConnected = true; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(k, f) { (this.on[k] ??= []).push(f); }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren(...kids) { this.kids = kids; }
+  focus() {}
+  get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); }
+  set textContent(text) { this.kids = [String(text)]; }
+  all(test) { return this.kids.filter((k) => k instanceof El).flatMap((k) => [...(test(k) ? [k] : []), ...k.all(test)]); }
+  async fire(kind) { for (const f of this.on[kind] ?? []) await f({ target: this, preventDefault() {} }); }
+}
+const kept = new Map(), sent = [];
+const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+const announcer = new El('div');
+Object.assign(globalThis, { localStorage: storage, sessionStorage: storage, matchMedia: () => ({ matches: true }),
+  document: { createElement: (tag) => new El(tag), getElementById: () => announcer },
+  fetch: async (url, options) => { sent.push(options?.method ?? 'GET');
+    return { ok: true, status: 200, json: async () => data.health, text: async () => JSON.stringify(data.health) }; } });
+const { createView } = await import('./js/views/create.js');
+const view = createView();
+const settle = () => new Promise((r) => setTimeout(r, 20));
+const byId = (id) => view.all((e) => e.attrs.id === id)[0];
+const type = async (id, text) => { byId(id).value = text; await byId(id).fire('input'); };
+const panel = () => ({ ...Object.fromEntries(view.all((e) => e.className === 'plan')[0].kids.map((d) => d.kids.map((k) => k.textContent))),
+  note: view.all((e) => e.className === 'system')[0].textContent });
+"""
+HEALTHY = {"status": "ok", "rag_index": True, "busy": False}
+WAITING = "Waiting for your brief"
+CLAIMS = "Product claims come only from your indexed brand documents."
+
+
+def run_form(tmp_path, body: str, health=HEALTHY):
+    shutil.copytree(WEB / "js", tmp_path / "js")
+    (tmp_path / "package.json").write_text('{"type": "module"}', "utf-8")
+    return run_js(tmp_path, "checks.js", FAKE_PAGE + body, {"health": health})
+
+
+@needs_node
+def test_the_form_waits_for_a_brief_before_it_says_anything_is_ready(tmp_path):
+    out = run_form(tmp_path, """
+      out = [panel()]; await settle(); out.push(panel());
+      await type('request', '   '); out.push(panel());
+      await type('request', 'Launch Zentrova Flow, budget $8,000 for 3 weeks'); out.push(panel());
+      await type('request', ''); out.push(panel());""")
+    first, empty, blank, written, cleared = out
+    assert first["note"] == "Checking the API…"
+    for state in (first, empty, blank, cleared):
+        assert [state[k] for k in ("Platforms", "Budget", "Length")] == [WAITING] * 3
+        assert "Ready to start" not in state["note"]
+    assert empty["note"] == blank["note"] == cleared["note"] == f"Write a brief to start. {CLAIMS}"
+    assert written["note"] == f"Ready to start. {CLAIMS}"
+    # The brief is not read in the browser: the panel says where the values will come from.
+    assert [written[k] for k in ("Platforms", "Budget", "Length")] == [
+        "Taken from your brief", "From your brief, else $5,000", "From your brief, else 14 days"]
+    assert empty["Revisions"] == "Up to 2" and empty["Web research"] == "On"
+
+
+@needs_node
+def test_settings_filled_in_on_the_form_are_shown_without_a_brief(tmp_path):
+    out = run_form(tmp_path, """await settle();
+      const box = view.all((e) => e.attrs.name === 'platforms' && e.value === 'LinkedIn')[0];
+      box.checked = true; await box.fire('change');
+      await type('budget', '8000'); out = [panel()];
+      await type('days', '21'); out.push(panel());""")
+    assert (out[0]["Platforms"], out[0]["Budget"], out[0]["Length"]) == ("LinkedIn", "$8000", WAITING)
+    assert out[1]["Length"] == "21 days" and out[1]["note"].startswith("Write a brief to start.")
+
+
+@needs_node
+def test_the_example_brief_makes_the_form_ready(tmp_path):
+    out = run_form(tmp_path, """await settle();
+      await view.all((e) => e.textContent === 'Use an example brief')[0].fire('click'); out = panel();""")
+    assert out["note"].startswith("Ready to start.") and out["Platforms"] == "Taken from your brief"
+
+
+@needs_node
+@pytest.mark.parametrize("health, says", [({**HEALTHY, "rag_index": False}, "index is missing"),
+                                          ({**HEALTHY, "busy": True}, "Another campaign is running")])
+def test_a_server_problem_is_still_said_with_and_without_a_brief(tmp_path, health, says):
+    out = run_form(tmp_path, "await settle(); out = [panel().note]; await type('request', 'Launch a campaign'); out.push(panel().note);", health)
+    assert all(says in note and "Ready to start" not in note and "Write a brief" not in note for note in out)
+
+
+@needs_node
+def test_the_defaults_stay_explained_under_the_fields_and_an_empty_brief_is_not_sent(tmp_path):
+    out = run_form(tmp_path, """await settle();
+      out = { budget: byId('budget-help').textContent, days: byId('days-help').textContent };
+      await view.all((e) => e.tagName === 'form')[0].fire('submit');
+      out.error = byId('request-help').textContent; out.sent = sent;""")
+    assert out["budget"] == "In US dollars. Blank = amount in your request, else $5,000."
+    assert out["days"] == "From 1 to 90. Blank = length in your request, else 14 days."
+    assert out["error"] == "Write a brief first." and out["sent"] == ["GET"]     # only the health check

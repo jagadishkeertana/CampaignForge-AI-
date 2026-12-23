@@ -50,13 +50,24 @@ export function createView() {
   }
 
   const shown = new Map();
+  let health = null;       // the API's answer, once it has come
+  let noted = null;        // whether the notes on the page were written for a form with a brief
+  function note() {        // redrawn only when that changes: screen readers read this area out
+    const briefed = Boolean(draft.request.trim());
+    if (!health || noted === briefed) return;
+    noted = briefed;
+    system.replaceChildren(...systemNotes(health, briefed));
+  }
   function summarise() {
     const budget = draft.budget.trim();
+    // The brief is read by the API, not here: say where a value will come from, once there is a brief.
+    const from = (text) => (draft.request.trim() ? text : 'Waiting for your brief');
+    note();
     counter.textContent = `${lengthOf(draft.request.trim())} / ${MAX_CHARS}`;
     const rows = [
-      ['Platforms', draft.platforms.length ? draft.platforms.join(', ') : 'Taken from your brief'],
-      ['Budget', budget ? `${/^\d/.test(budget) ? '$' : ''}${budget}` : 'From your brief, else $5,000'],
-      ['Length', draft.days ? `${draft.days} day${draft.days === '1' ? '' : 's'}` : 'From your brief, else 14 days'],
+      ['Platforms', draft.platforms.length ? draft.platforms.join(', ') : from('Taken from your brief')],
+      ['Budget', budget ? `${/^\d/.test(budget) ? '$' : ''}${budget}` : from('From your brief, else $5,000')],
+      ['Length', draft.days ? `${draft.days} day${draft.days === '1' ? '' : 's'}` : from('From your brief, else 14 days')],
       ['Revisions', draft.max_rounds === '0' ? 'None, first draft only' : `Up to ${draft.max_rounds}`],
       ['Web research', draft.research ? 'On' : 'Off'],
     ];
@@ -156,7 +167,7 @@ export function createView() {
     }
   });
 
-  getHealth().then((s) => system.replaceChildren(...systemNotes(s)),
+  getHealth().then((s) => { health = s; note(); },
     (e) => system.replaceChildren(h('p', { class: 'note note--error' }, e.message)));
   summarise();
 
@@ -166,7 +177,7 @@ export function createView() {
       h('aside', { class: 'create__side', 'aria-label': 'Your campaign settings' }, h('h2', {}, 'Your campaign'), plan, system, message, submit)));
 }
 
-function systemNotes(s) {
+function systemNotes(s, briefed) {
   const notes = [];
   if (!s.rag_index) {
     notes.push(h('p', { class: 'note note--error' }, 'The brand document index is missing, so campaigns cannot start. Submit the form to see the command that builds it.'));
@@ -176,6 +187,7 @@ function systemNotes(s) {
     notes.push(h('p', { class: 'note' }, 'Another campaign is running. A new one can start when it finishes. ',
       last ? h('a', { href: `#/c/${last.id}/overview` }, 'Open your latest campaign') : null));
   }
-  if (!notes.length) notes.push(h('p', { class: 'muted' }, 'Ready to start. Product claims come only from your indexed brand documents.'));
+  if (!notes.length) notes.push(h('p', { class: 'muted' },
+    `${briefed ? 'Ready to start.' : 'Write a brief to start.'} Product claims come only from your indexed brand documents.`));
   return notes;
 }

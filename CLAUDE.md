@@ -17,7 +17,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: n
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (2153 passed on 2026-12-23, all offline with fakes; 12 of them replay saved runs and skip without `outputs/`; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (2175 passed on 2026-12-24, all offline with fakes; 12 of them replay saved runs and skip without `outputs/`; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 

@@ -18,8 +18,6 @@ Zentrova Flow is a fictional sample product.
 
 ![CampaignForge review screen](docs/images/campaignforge-review.png)
 
-*Placeholder: add the screenshot at `docs/images/campaignforge-review.png`.*
-
 ## 2. Architecture
 
 ```mermaid
@@ -101,17 +99,35 @@ python -m campaignforge.review --output-dir outputs\demo
 ```
 
 **Change a finished run.** Only what you name is rewritten; the critic scores it again and `kit.zip` is
-rebuilt. Name the run by its folder, which also works for runs started from the API or a UI:
+rebuilt. Name the run by its session, if you started it with `--session NAME`, or by its folder, which also
+works for runs started from the API or a UI:
 
 ```cmd
+python -m campaignforge.studio revise --session NAME "Make the LinkedIn tone more executive"
 python -m campaignforge.studio revise --output-dir outputs\demo "Make the LinkedIn tone more executive"
 ```
 
-Later changes remember earlier ones (`session.json` in that folder). Hashtags and cited facts are kept
-unless you ask to remove them. If you gave the run a `--session NAME`, `--session NAME` works too.
+Later changes remember earlier ones. Hashtags and cited facts are kept unless you ask to remove them.
 
 Add `--images flux` for FLUX banners or `--no-research` to skip the web. The Week 1 pipeline is
 `python -m campaignforge.run_campaign "..."`.
+
+**Research searches.** With a Tavily key, a run makes one search for competitors, one for audience pain
+points and one trends search per platform: 5 basic searches (5 credits) for three platforms. A search that
+finds nothing is retried once, with at most 3 retries per run, so the most is 8. The run prints the number of
+Tavily requests sent, and `copy_deck.md` lists each search. On 2026-12-23/24, four logged runs sent 20 Tavily
+requests and Tavily's usage rose by 20 (79 to 99); its usage figure updates several minutes late.
+
+**Reading `schedule.csv`.** The file has a row for every platform and day. Its `post` column is the planned
+posting cadence; `queue_status` says what the publish queue really holds (at most 3 posts per platform, unless
+you change `--max-posts`):
+
+| `queue_status` | Meaning |
+| --- | --- |
+| `queued` | A post is in the queue and still needs your approval |
+| `held` | The post needs review and cannot be approved yet |
+| `planned` | A post day with nothing in the queue: write or schedule that post yourself |
+| `empty` | No post that day; the budget still runs |
 
 **Run the API and a UI**. For FLUX banners here, set `CAMPAIGNFORGE_IMAGES=flux` in `.env`.
 
@@ -243,6 +259,11 @@ Click and lead figures are estimates, not results.
   one v4 run and 70% in the other (`scripts\check_split.py outputs\v4check`).
 - **Competitor research is checked against its source, not against reality.** Code confirms that the source
   names the company and the category, not that the source is right.
+- **A research section can be empty.** A bullet is kept only if a search result supports it. When none does,
+  the section says "No reliable results found." and the run warns why.
+- **The YouTube script can still come out short.** The claim checks remove lines. Below 45 spoken words the
+  writer gets one extra attempt, which is used only if it is longer and no worse, so a 30-second script can
+  still have silent gaps.
 - **Gemini 503s lower quality.** After its retries, the run finishes with template copy or without the
   rejected lines, and says so in a warning.
 
@@ -252,7 +273,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**1979 tests passed on 2026-12-22**, run as four parallel pytest processes (649 + 391 + 444 + 495).
+**2181 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

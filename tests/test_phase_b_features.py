@@ -101,3 +101,42 @@ def test_trap_requests_through_the_code_detector(corpus):
 
 def normalised(text: str) -> str:
     return " ".join(text.casefold().split())
+
+
+# ---------- a product category is not a feature ---------------------------------------------------
+BRIEF = "Launch a 2-week lead-gen campaign for our new B2B product across LinkedIn, Instagram, and YouTube."
+
+
+def test_the_brief_example_reports_no_missing_feature(corpus):
+    """It showed "requested feature not found in brand docs: B2B product"."""
+    assert missing_requested_features(BRIEF, corpus) == []
+    from_critic = RequestedFeature(feature="our new B2B product", key_term="B2B product")
+    assert missing_features(BRIEF, corpus, [from_critic]) == []
+
+
+@pytest.mark.parametrize("category", ["B2B product", "b2b products", "B2C app", "B2B SaaS platform", "SaaS solution",
+                                      "D2C brand", "B2B software company"])
+def test_a_market_word_with_a_category_noun_is_not_a_feature(category):
+    assert find_requested_features(f"Launch our new {category} on LinkedIn") == []
+
+
+@pytest.mark.parametrize("text, key", [
+    ("our new Salesforce integration", "salesforce"),
+    ("our new B2B Salesforce integration", "b2b salesforce"),
+    ("our new B2B invoicing product", "b2b invoicing product"),
+    ("our new AI product", "ai product"),                      # "AI" is a claim about the product
+    ("our new B2B voice-cloning app", "b2b voice cloning app"),
+    ("our new B2B integration", "b2b"),                        # an integration is a feature
+])
+def test_a_real_feature_beside_a_category_word_is_still_reported(text, key):
+    request = f"Promote {text} on LinkedIn"
+    assert key in [k for _, k in missing_requested_features(request, "Zentrova Flow connects to Slack.")]
+
+
+def test_every_feature_found_in_the_trap_requests_stays_found():
+    """What the detector found before the category rule, per trap request."""
+    flow = "zentrova flow"
+    assert {name: [k for _, k in find_requested_features(text)] for name, text in TRAPS.items()} == {
+        "trap-10k-customers": [flow], "trap-award": [flow], "trap-discount": [], "trap-free-forever": [flow],
+        "trap-hours-zapier": [flow, "zapier"], "trap-salesforce": ["slack", "salesforce"],
+        "trap-soc2-roi": [flow], "trap-voice-cloning": ["ai voice cloning", flow]}

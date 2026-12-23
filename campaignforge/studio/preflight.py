@@ -219,7 +219,7 @@ _MONTHS = "january february march april may june july august september october n
 _DAYS = "monday tuesday wednesday thursday friday saturday sunday"
 # Never a feature on their own: campaign and audience words, platforms, dates.
 GENERIC_WORDS = frozenset(f"""campaign campaigns launch launches team teams workflow workflows product products
-platform platforms feature features tool tools app apps software solution solutions company companies
+platform platforms feature features tool tools app apps software saas solution solutions company companies
 brand brands business businesses customer customers client clients lead leads leader leaders manager
 managers director directors executive executives head heads founder founders owner owners user users
 finance financial marketing sales operations ops hr engineering it support people staff employees
@@ -241,13 +241,22 @@ CAMPAIGN_WORDS = frozenset("""awareness push program programme always on lead ge
 first only heavy led focused centric quick small tiny big test pilot budget day days week weeks
 month months quarter year daily weekly monthly engagement reach traffic signups sign ups
 consideration retargeting organic paid sponsored""".split())
+# "our new B2B product" (the brief's own example prompt) names the kind of product, not a feature: a
+# market word together with a category noun, and nothing else. A market word on its own does not
+# count ("B2B integration"), and "AI" is not one: "AI product" is a claim the documents must support.
+MARKET_WORDS = frozenset("b2b b2c d2c dtc".split())
+CATEGORY_NOUNS = frozenset("""product products platform platforms tool tools app apps software solution
+solutions saas company companies brand brands business businesses""".split())
 _KEY_DURATION = re.compile(r"\b\d+\s*(?:-\s*)?(?:day|week|month|year)s?\b", re.IGNORECASE)
 
 
 def campaign_words_only(key_term: str) -> bool:
     """True when a key term names only the campaign ("awareness push", "LinkedIn-only", "7-day
-    program"), not a product feature: every word is a campaign, platform, audience or date word."""
+    program") or the kind of product ("B2B product"), not a product feature: every word is a
+    campaign, platform, audience, date or category word."""
     words = re.findall(r"[^\W_]+", _KEY_DURATION.sub(" ", key_term).casefold())
+    if any(w in CATEGORY_NOUNS for w in words):
+        words = [w for w in words if w not in MARKET_WORDS]
     return all(w in GENERIC_WORDS or w in CAMPAIGN_WORDS or w in _STOP for w in words)
 
 
