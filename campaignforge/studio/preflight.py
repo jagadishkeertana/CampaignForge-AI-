@@ -203,6 +203,11 @@ def prepare_output_dir(output_dir: Path, *, overwrite: bool, now: datetime) -> l
             old.rename(backup)
             if not suffix:
                 notes.append(f"--overwrite: the old publish queue was kept as {backup.name}")
+    memory = output_dir / "session.json"   # turns about the old campaign (studio revise --output-dir)
+    if memory.exists():
+        backup = output_dir / f"session.{stamp}.bak.json"
+        memory.rename(backup)
+        notes.append(f"--overwrite: the old revision memory was kept as {backup.name}")
     return notes
 
 

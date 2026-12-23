@@ -273,7 +273,7 @@ tbody tr:hover { background: var(--color-paper-2); }
 .days .more span { display: block; }
 .days .post-tag, .days tr:not(.more) > td:not(.is-post, :last-child)::after { display: inline-block; margin-left: var(--space-xs); padding-inline: var(--space-2xs); font-family: var(--font-body); font-weight: 500; }
 .days .post-tag { border-radius: var(--space-2xs); background: var(--tint); }
-.days tr:not(.more) > td:not(.is-post, :last-child)::after { content: "Post"; visibility: hidden; }
+.days tr:not(.more) > td:not(.is-post, :last-child)::after { content: "Planned"; visibility: hidden; }
 .research { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); column-gap: var(--space-xl); }
 .research li { padding-block: var(--space-sm); border-top: 1px solid var(--color-rule); }
 .research a { margin-right: var(--space-sm); font-size: var(--text-sm); overflow-wrap: anywhere; }

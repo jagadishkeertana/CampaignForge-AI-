@@ -14,7 +14,7 @@ from campaignforge.llm.tracker import CostTracker
 from campaignforge.memory.long_term import DEFAULT_PATH as MEMORY_PATH
 from campaignforge.memory.long_term import BrandMemory, MemoryError_
 from campaignforge.memory.short_term import DEFAULT_DIR as SESSIONS_DIR
-from campaignforge.memory.short_term import CampaignRef, ConversationMemory
+from campaignforge.memory.short_term import MAX_NOTES_CHARS, CampaignRef, ConversationMemory
 from campaignforge.campaign_agent import run_campaign_agent
 from campaignforge.orchestrator import CampaignError, run_campaign
 from campaignforge.rag.pipeline import BrandGrounder
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
                 request=request, output_dir=str(args.output_dir),
                 platforms=[b.platform.value for b in result.blueprint.creative_briefs],
                 post_ids=[p["post_id"] for p in result.posts],
-                research_notes=(getattr(result, "research_notes", "") or "")[:4000]))
+                research_notes=(getattr(result, "research_notes", "") or "")[:MAX_NOTES_CHARS]))
     except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

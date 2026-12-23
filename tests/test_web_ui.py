@@ -167,6 +167,13 @@ def test_messages_and_schedule_totals(tmp_path):
     assert "quota is used up" in out["quota"]
 
 
+@needs_node
+def test_a_post_day_says_what_the_queue_holds(tmp_path):
+    cells = [{"queue_status": s} for s in ("queued", "held", "planned", "")]
+    out = run_js(tmp_path, "format.js", "out = data.map((c) => m.postLabel(c));", cells)
+    assert out == ["Queued", "Held", "Planned", "Post"]          # "": a run made before the column
+
+
 # ---------- lists, filters and form checks -------------------------------------------------
 def platform_result(score, **more):
     """One platform as job_view reports it. Score 0 with an empty rubric is a critic that never answered."""

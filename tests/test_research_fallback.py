@@ -126,7 +126,8 @@ def test_fallback_results_go_through_the_same_cleaning_and_source_check():
     answer = ("## Platform trends\n- Real one (https://source/1)\n"
               "- Invented one (https://source/9)\n")
     notes = run(Recording(turn("", search(TRENDS_QUERY)), turn(answer)), web)
-    assert section(notes, "Platform trends") == [f"- Real one ({HIT})"]   # short link -> real URL
+    assert section(notes, "Platform trends") == [f"- LinkedIn: Real one ({HIT})"]   # real URL; the
+    # fallback searched LinkedIn, so a bullet that names no platform is filed there
     assert "javascript" not in notes and "source/9" not in notes
 
 
@@ -186,17 +187,17 @@ def test_failing_fallback_is_not_fatal():
 
 
 # ---------- limits ------------------------------------------------------------------------------
-def test_at_most_three_model_searches_plus_three_fallbacks():
+def test_at_most_five_model_searches_plus_three_fallbacks():
     web = Web()
-    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(5))), turn(TRENDS_ANSWER))
+    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(9))), turn(TRENDS_ANSWER))
     run(model, web)
-    assert RESEARCH_MAX_SEARCHES == RESEARCH_MAX_FALLBACKS == 3
-    assert len(web.queries) == 6
+    assert (RESEARCH_MAX_SEARCHES, RESEARCH_MAX_FALLBACKS) == (5, 3)
+    assert len(web.queries) == 8
     model_queries = [q for q in web.queries if q.startswith("topic number")]
-    assert len(model_queries) == 3 and len(web.queries) - len(model_queries) == 3
+    assert len(model_queries) == 5 and len(web.queries) - len(model_queries) == 3
 
 
-@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 4, 0), (True, 7, 6)])
+@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 4, 0), (True, 7, 8)])
 def test_llm_calls_per_run_are_unchanged_when_every_search_is_empty(
         tmp_path, brand, monkeypatch, research_on, llm_calls, searches):
     import campaignforge.tools.search as search_mod
@@ -206,7 +207,7 @@ def test_llm_calls_per_run_are_unchanged_when_every_search_is_empty(
     state, _ = studio_run(tmp_path, brand, writer, web, critic=critic, research_on=research_on)
     assert state.done
     assert writer.calls + critic.calls == llm_calls              # fallbacks add no LLM call
-    assert len(web.queries) == searches                          # 3 model + 3 fallback searches
+    assert len(web.queries) == searches                          # 5 model + 3 fallback searches
 
 
 # ---------- product category ----------------------------------------------------------------

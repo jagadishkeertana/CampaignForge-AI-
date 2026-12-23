@@ -32,6 +32,9 @@ export function shortError(text) {
   return first.length > 180 ? `${first.slice(0, 177)}…` : first;
 }
 
+/** What the queue holds on a post day. Runs made before queue_status existed only say "Post". */
+export const postLabel = (cell) => ({ queued: 'Queued', held: 'Held', planned: 'Planned' })[cell.queue_status] ?? 'Post';
+
 export function scheduleSummary(rows) {
   const platforms = new Map();
   const days = new Map();

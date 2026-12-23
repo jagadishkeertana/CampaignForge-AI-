@@ -97,8 +97,8 @@ def test_tidy_headline(text, expected):
 @pytest.mark.parametrize("problem, proof_words, proof_start", [
     ("Short problem line here.", 8, 20),                       # fits in 5 s: unchanged
     ("Short problem line here.", 18, 17),                      # 18 words need 8 s
-    (" ".join(["word"] * 34) + ".", 18, 19),                   # the problem needs 14 s: no overlap
-])
+    (" ".join(["word"] * 34) + ".", 18, 19),                   # the problem needs 14 s: no overlap,
+])                                                             # and the CTA waits for the proof's 8 s
 def test_proof_line_gets_enough_seconds(problem, proof_words, proof_start):
     from campaignforge.schemas.blueprint import CampaignBlueprint
     brief = next(b for b in CampaignBlueprint.model_validate(VALID_BLUEPRINT).creative_briefs
@@ -106,4 +106,5 @@ def test_proof_line_gets_enough_seconds(problem, proof_words, proof_start):
     proof = " ".join(["fact"] * proof_words) + ". [Product Fact Sheet, Page 1]"
     beats = youtube_script(brief.model_copy(update={
         "primary_text": f"Hook (first 5 seconds): Still waiting?\n\n{problem}\n\n{proof}"}))
-    assert [(b.start_s, b.end_s) for b in beats] == [(0, 5), (5, proof_start), (proof_start, 25), (25, 30)]
+    end = max(25, proof_start + -(-proof_words * 2 // 5))
+    assert [(b.start_s, b.end_s) for b in beats] == [(0, 5), (5, proof_start), (proof_start, end), (end, 30)]

@@ -275,16 +275,16 @@ def test_key_never_reaches_warnings_logs_state_or_output_files(tmp_path, brand, 
 
 
 # ---------- request budget and LLM calls -------------------------------------------------------
-def test_at_most_six_tavily_requests_per_research_step():
+def test_at_most_eight_tavily_requests_per_research_step():
     opener = Opener(reply())                                     # Tavily always empty
     backup = Backup()                                            # DuckDuckGo always empty too
-    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(5))), turn("done"))
+    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(9))), turn("done"))
     research(ToolLLMClient(model, sleep=lambda s: None), blueprint(), REQUEST,
              with_backup(tavily_search(KEY, opener=opener), backup), today=TODAY, sleep=lambda s: None)
-    assert len(opener.requests) == 6 and len(backup.queries) == 6   # 3 model + 3 fallback searches
+    assert len(opener.requests) == 8 and len(backup.queries) == 8   # 5 model + 3 fallback searches
 
 
-@pytest.mark.parametrize("research_on, llm_calls, tavily", [(False, 4, 0), (True, 7, 3)])
+@pytest.mark.parametrize("research_on, llm_calls, tavily", [(False, 4, 0), (True, 7, 5)])
 def test_llm_calls_per_run_are_unchanged_with_tavily(tmp_path, brand, monkeypatch, research_on, llm_calls, tavily):
     monkeypatch.setitem(search_mod.build_search_tool.__kwdefaults__, "min_interval_s", 0.0)
     opener = Opener(reply(item("Ops tools", "https://example.com/a", "workflow automation")))

@@ -21,6 +21,7 @@ from campaignforge.rag.pipeline import CitedPlatformCopy, Grounding
 from campaignforge.studio.preflight import MAX_BUDGET_USD, MAX_DAYS, MAX_REQUEST_CHARS, MIN_DAYS
 from campaignforge.schemas.blueprint import CampaignBlueprint, Platform
 from campaignforge.studio.formats import PlatformDeliverable
+from campaignforge.tools.search import SearchRecord
 
 _STRICT = ConfigDict(extra="forbid")
 HARD_FAILURE_SCORE_CAP = 5.0
@@ -184,6 +185,7 @@ class GroundingSnapshot(BaseModel):
             "replaced_blueprint_drafts": dump(self.replaced_drafts),
             "excluded_unverified": dump(self.excluded),
             "warnings": self.warnings,
+            "writer_retry": self.writer_retry,
         })
 
     def merged(self, newer: "GroundingSnapshot", platforms: list[str]) -> "GroundingSnapshot":
@@ -234,6 +236,8 @@ class CampaignState(BaseModel):
     research_done: bool = False
     # Topic -> why its research section is empty (orchestrator.GAP_*): shown in the UI.
     research_gaps: dict[str, str] = Field(default_factory=dict)
+    # Every search request the research step sent; None = not recorded (research off, older runs).
+    searches: list[SearchRecord] | None = None
     grounding: GroundingSnapshot | None = None
     copies: dict[Platform, CitedPlatformCopy] = Field(default_factory=dict)
     banners: dict[Platform, Path] = Field(default_factory=dict)
@@ -242,6 +246,8 @@ class CampaignState(BaseModel):
     budget: dict[str, Any] | None = None                 # allocator output (for the copy deck)
     schedule_csv: Path | None = None
     posting_days: dict[str, list[int]] = Field(default_factory=dict)
+    # Post id -> campaign day, for schedule.csv's queue_status ({} in runs saved before it existed).
+    post_days: dict[int, int] = Field(default_factory=dict)
     queued_post_ids: list[int] = Field(default_factory=list)
     critiques: dict[Platform, AssetCritique] = Field(default_factory=dict)
     critique_history: Annotated[list[AssetCritique], operator.add] = Field(default_factory=list)

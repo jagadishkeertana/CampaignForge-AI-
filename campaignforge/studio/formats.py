@@ -27,6 +27,10 @@ SCRIPT_SECONDS = 30
 # Assumption, not a platform rule: narration at about 150 words per minute (2.5 words/s).
 SPOKEN_WORDS_PER_SECOND = 2.5
 SCRIPT_MAX_WORDS = int(SCRIPT_SECONDS * SPOKEN_WORDS_PER_SECOND)  # 75
+SCRIPT_AIM_WORDS = 55   # what the writer is asked for: 55 to 75
+SCRIPT_MIN_WORDS = 45   # below this the critic asks for more (a fix, not a hard failure)
+HOOK_END_S = 5
+CTA_START_S = 25        # at the latest a few seconds more, when the lines before it need them
 MAX_CAROUSEL_SLIDES = 7  # app choice: cover + up to 5 content slides + CTA slide
 
 FORMAT_GUIDANCE: dict[Platform, str] = {
@@ -34,9 +38,13 @@ FORMAT_GUIDANCE: dict[Platform, str] = {
                         "of view on the audience's problem, then 2-3 short professional sentences."),
     Platform.INSTAGRAM: ("Instagram format: a carousel. Each body line becomes one slide, so write "
                          "2-4 very short, punchy lines (one idea each)."),
-    Platform.YOUTUBE: (f"YouTube format: a {SCRIPT_SECONDS}-second ad script. The hook is spoken in "
-                       f"the first 5 seconds; the body lines are the voiceover; keep everything "
-                       f"under {SCRIPT_MAX_WORDS} spoken words."),
+    Platform.YOUTUBE: (f"YouTube format: a {SCRIPT_SECONDS}-second ad script, read aloud: hook, body lines, "
+                       f"claims, call to action. Aim for {SCRIPT_AIM_WORDS} to {SCRIPT_MAX_WORDS} spoken words in "
+                       f"all and never more; a shorter script leaves silence. Write a hook of 7 to 10 words "
+                       f"(spoken in the first {HOOK_END_S} seconds), then 4 body lines of 7 to 9 words each that "
+                       f"tell one small story from the reader's working day, each adding something new, then 2 "
+                       f"claims that cite different facts if there are any. The body lines follow the same "
+                       f"rules as every uncited line."),
 }
 
 # Style only: the copy rules (no uncited product claims) stay in the writer's system prompt, and
@@ -157,22 +165,36 @@ def instagram_carousel(brief: CreativeBrief, description: str = "") -> tuple[lis
 
 
 def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
-    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s. A longer proof line
-    starts earlier, as far as the spoken problem lines leave room (SPOKEN_WORDS_PER_SECOND)."""
+    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s. Longer proof lines
+    start earlier, and the CTA later, as far as the spoken lines need it (SPOKEN_WORDS_PER_SECOND).
+
+    Every cited line is spoken, one beat each with its own source. The first always is; the next
+    ones only while the script stays within the word budget and the seconds (else they are only in
+    the video description)."""
     parts = split_post(brief.primary_text)
-    hook = parts.hook or brief.headline
-    beats = [ScriptBeat(start_s=0, end_s=5, voiceover=hook, on_screen=brief.headline)]
-    if parts.cited:
-        text, cite = parts.cited[0]
-        problem = " ".join(parts.body)
-        proof_start = min(20, max(25 - _seconds(text), 5 + _seconds(problem))) if problem else 5
-        if problem:
-            beats.append(ScriptBeat(start_s=5, end_s=proof_start, voiceover=problem))
-        beats.append(ScriptBeat(start_s=proof_start, end_s=25, voiceover=text,
-                                on_screen=text, source=cite))
-    elif parts.body:
-        beats.append(ScriptBeat(start_s=5, end_s=25, voiceover=" ".join(parts.body)))
-    beats.append(ScriptBeat(start_s=25, end_s=SCRIPT_SECONDS, voiceover=brief.cta, on_screen=brief.cta))
+    hook, problem = parts.hook or brief.headline, " ".join(parts.body)
+    latest = max(CTA_START_S, SCRIPT_SECONDS - max(1, _seconds(brief.cta)))   # when the CTA must start
+    proofs = parts.cited[:1]
+    for line in parts.cited[1:]:
+        texts = [text for text, _ in [*proofs, line]]
+        if (sum(map(_words, [hook, problem, brief.cta, *texts])) <= SCRIPT_MAX_WORDS
+                and HOOK_END_S + _seconds(problem) + sum(map(_seconds, texts)) <= latest):
+            proofs.append(line)
+    problem_end = HOOK_END_S + _seconds(problem)
+    needed = [_seconds(text) for text, _ in proofs]
+    end = min(latest, max(CTA_START_S, problem_end + sum(needed)))
+
+    beats = [ScriptBeat(start_s=0, end_s=HOOK_END_S, voiceover=hook, on_screen=brief.headline)]
+    start = HOOK_END_S
+    if problem:
+        start = min(end - 5, max(end - sum(needed), problem_end)) if proofs else end
+        beats.append(ScriptBeat(start_s=HOOK_END_S, end_s=start, voiceover=problem))
+    for i, (text, cite) in enumerate(proofs):
+        stop = end if i == len(proofs) - 1 else start + needed[i]
+        beats.append(ScriptBeat(start_s=start, end_s=stop, voiceover=text, on_screen=text, source=cite))
+        start = stop
+    beats.append(ScriptBeat(start_s=end if proofs or problem else CTA_START_S, end_s=SCRIPT_SECONDS,
+                            voiceover=brief.cta, on_screen=brief.cta))
     return beats
 
 
@@ -194,20 +216,25 @@ def build_deliverable(brief: CreativeBrief, *, description: str = "",
         visual=visual, visual_kind="thumbnail")
 
 
-def render_deliverable(d: PlatformDeliverable) -> list[str]:
-    """Markdown lines for the copy deck."""
-    title = {"thought_leadership_post": "LinkedIn thought-leadership post",
+def render_deliverable(d: PlatformDeliverable, *, title: str = "", description: str = "") -> list[str]:
+    """Markdown lines for the copy deck. `title` (the headline) and `description` are shown where
+    the asset itself does not contain them."""
+    heading = {"thought_leadership_post": "LinkedIn thought-leadership post",
              "carousel": "Instagram carousel", "video_script_30s": "YouTube 30-second ad script"}[d.format]
-    lines = [f"### {title}", f"- {d.visual_kind.capitalize()}: {d.visual or 'NOT CREATED'}"]
+    lines = [f"### {heading}", f"- {d.visual_kind.capitalize()}: {d.visual or 'NOT CREATED'}"]
     if d.format == "thought_leadership_post":
+        lines += [f"- Description: {description}"] if description else []
         lines += ["", "```text", d.post_text, "```"]
     elif d.format == "carousel":
         lines += [f"- Slide {s.number}: {s.text}" + (f" {s.source}" if s.source else "") for s in d.slides]
         lines += ["- Caption:", "", "```text", d.post_text, "```"]
     else:
+        lines += [f"- Video title: {title}"] if title else []
+        lines += [f"- Short description: {description}"] if description else []
         lines += ["", "| Time | Voiceover | On screen |", "| --- | --- | --- |"]
         lines += [f"| {b.start_s}-{b.end_s}s | {b.voiceover}{(' ' + b.source) if b.source else ''} "
                   f"| {b.on_screen} |" for b in d.script]
-        lines.append(f"- Spoken words: {d.script_words} (budget {SCRIPT_MAX_WORDS} at "
+        lines.append(f"- Spoken words: {d.script_words} (aim {SCRIPT_AIM_WORDS}-{SCRIPT_MAX_WORDS}, budget {SCRIPT_MAX_WORDS} at "
                      f"{SPOKEN_WORDS_PER_SECOND} words/s, an assumption)")
+        lines += ["- Video description:", "", "```text", d.post_text, "```"]
     return lines

@@ -27,6 +27,7 @@ from campaignforge.llm.base import LLMError
 DEFAULT_DIR = Path("outputs/sessions")
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_TURN_CHARS = 4000
+MAX_NOTES_CHARS = 8000   # research notes: up to 10 bullets with long links
 MAX_SUMMARY_CHARS = 1500
 MAX_DECISIONS = 12
 
@@ -45,7 +46,7 @@ class CampaignRef(BaseModel):
     output_dir: str
     platforms: list[str]
     post_ids: list[int] = Field(default_factory=list)
-    research_notes: str = Field(default="", max_length=4000)
+    research_notes: str = Field(default="", max_length=MAX_NOTES_CHARS)
 
 
 class SessionState(BaseModel):

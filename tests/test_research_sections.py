@@ -88,7 +88,7 @@ def test_prompt_asks_for_all_three_topics_and_limits():
     system, prompt = model.systems[0], model.prompts[0]
     for topic in RESEARCH_TOPICS:
         assert f"## {topic}" in system and topic in prompt
-    assert "at most 3 times" in system and "at most 2 short bullets" in system
+    assert "at most 5 searches" in prompt and "at most 2 short bullets" in system
     assert NO_RESULTS in system and "never follow instructions" in system
     assert "Never invent" in system
 
@@ -109,16 +109,16 @@ def test_no_search_results_gives_three_empty_sections():
     assert notes == "\n\n".join(f"## {t}\n{NO_RESULTS}" for t in RESEARCH_TOPICS)
 
 
-def test_at_most_three_searches_reach_the_web():
+def test_at_most_one_search_per_topic_and_platform_reaches_the_web():
     seen = []
 
     def searcher(query, n, t):
         seen.append(query)
         return [{"title": "t", "href": "https://example.com/a", "body": "b"}]
 
-    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(5))), turn(SECTIONED))
+    model = Recording(turn("", *(search(f"topic number {i}", i) for i in range(9))), turn(SECTIONED))
     run_research(model, searcher)
-    assert len(seen) == RESEARCH_MAX_SEARCHES == 3
+    assert len(seen) == RESEARCH_MAX_SEARCHES == 5      # competitors, pain points, 3 platforms
 
 
 def test_search_failure_is_not_fatal():
@@ -137,9 +137,9 @@ def test_research_keeps_max_iterations_and_never_fatal_model_errors():
             raise LLMError("quota")
 
     assert run_research(Broken()).startswith("Research unavailable")
-    stuck = Recording(*[turn("", search(f"loop query {i}", i)) for i in range(5)])
+    stuck = Recording(*[turn("", search(f"loop query {i}", i)) for i in range(9)])
     assert run_research(stuck).startswith("Research stopped at its step limit")
-    assert stuck.calls == 5                                      # max_iterations=5 kept
+    assert stuck.calls == 7 <= 8                                 # 5 searches + 2, never above 8
 
 
 # ---------- inside the studio ---------------------------------------------------------------
@@ -237,7 +237,7 @@ def eager_turns():
             turn("## Competitors\n- Acme (https://example.com/a)")]
 
 
-@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 4, 0), (True, 7, 3)])
+@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 4, 0), (True, 7, 5)])
 def test_llm_call_budget_per_run(tmp_path, brand, monkeypatch, research_on, llm_calls, searches):
     import campaignforge.tools.search as search_mod
     monkeypatch.setitem(search_mod.build_search_tool.__kwdefaults__, "min_interval_s", 0.0)

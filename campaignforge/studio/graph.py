@@ -56,12 +56,13 @@ from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, P
 from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
 from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
                                           render_deliverable)
+from campaignforge.studio.schedule import days_of_posts, render_schedule_section, write_queue_status
 from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
                                         RunConfig)
 from campaignforge.tools.banner import (DEFAULT_BRAND_COLOR, ImageProvider,
                                        PlaceholderImageProvider, logo_or_warning)
 from campaignforge.tools.publisher import PublishQueue, default_queue, utc_now
-from campaignforge.tools.search import Searcher, ddgs_search
+from campaignforge.tools.search import SearchLog, SearchRecord, Searcher, ddgs_search, tavily_requests_line
 from campaignforge.studio.preflight import (assumption_line, check_rag_index, check_request, days_notice,
                                             language_notice, request_language,
                                             missing_requested_features)
@@ -255,6 +256,7 @@ class StudioDeps:
     memory: BrandMemory | None = None
     queue: PublishQueue | None = None
     searcher: Searcher = ddgs_search
+    search_log: SearchLog | None = None           # the log `searcher` writes to, if it has one
     logo_path: Path | None = None
     brand_color: str = DEFAULT_BRAND_COLOR
     max_posts_per_platform: int = 3
@@ -296,6 +298,7 @@ class Studio:
     def __post_init__(self) -> None:
         d = self.deps
         self.queue = d.queue or default_queue(self.output_dir)
+        self._logged_before = len(d.search_log or ())    # requests of an earlier run on the same deps
         self.tz = d.tz or d.now().astimezone().tzinfo
         # A missing or unreadable logo is a warning in the designer step, not a crash here.
         self.logo_path, self.logo_warning = logo_or_warning(d.logo_path)
@@ -332,6 +335,7 @@ class Studio:
                 attempts = {**state.attempts, key: attempts_after_failure(node, attempt, exc)}
                 message = _failure_message(node, attempt, exc)
                 return {"attempts": attempts, "errors": [message],
+                        **(self._searches() if node is NodeName.RESEARCHER else {}),
                         "events": [self._event(node, "failed", message, before)]}
             status = updates.pop("_status", "done")
             message = updates.pop("_message", "")
@@ -467,6 +471,11 @@ class Studio:
                    if mode != cfg.copy_mode else []),
                 "_message": f"{mode} copy for {', '.join(p.value for p in targets)}"}
 
+    def _searches(self) -> dict[str, Any]:
+        """The requests sent so far, for the state; nothing when the searcher keeps no log."""
+        log = self.deps.search_log
+        return {} if log is None else {"searches": log[self._logged_before:]}
+
     def researcher(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         cfg = state.config
         if not cfg.do_research:
@@ -482,7 +491,7 @@ class Studio:
             if not said:
                 warnings.append(GAP_WARNING.format(topic=topic, reason=reason))
         return {"research_notes": notes, "research_done": True, "warnings": warnings,
-                "research_gaps": gaps, "_message": f"{len(notes.splitlines())} lines of notes"}
+                "research_gaps": gaps, **self._searches(), "_message": f"{len(notes.splitlines())} lines of notes"}
 
     def designer(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         r, blueprint = state.revision_round, state.blueprint
@@ -619,6 +628,12 @@ class Studio:
         out, blueprint = self.output_dir, state.blueprint
         assert blueprint is not None
         verified = state.copy_round >= 0
+        known = {**state.post_days, **{p["post_id"]: p["day"] for p in posts if "day" in p}}
+        post_days = days_of_posts(posts, state.posting_days, known)
+        schedule = ""
+        if state.schedule_csv is not None and Path(state.schedule_csv).is_file():
+            counts = write_queue_status(Path(state.schedule_csv), posts, post_days)
+            schedule = render_schedule_section(counts, self.deps.max_posts_per_platform) + "\n"
         banners = {p.value: str(path) for p, path in state.banners.items()}
         generated = self.deps.now().astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
         notices = notices_for(state)
@@ -626,13 +641,15 @@ class Studio:
         if verified and state.budget is not None:
             grounding = state.grounding.to_grounding() if state.grounding is not None else None
             deck = stage_deck(out, blueprint, state.budget, banners, posts, state.research_notes,
-                              [w for w in all_warnings if w not in notices], generated, grounding)
+                              [w for w in all_warnings if w not in notices], generated, grounding,
+                              render_assets(state))
             text = deck.read_text(encoding="utf-8")
         else:
             deck = out / "copy_deck.md"
             text = (f"# Partial campaign kit\n\nGenerated {generated}. The run stopped before the copy "
                     "or schedule was finished, so nothing was queued and no draft copy is shown.\n")
-        text = with_notices(text, notices) + "\n" + render_studio_section(state, needs, held)
+        text = with_notices(text, notices) + "\n" + schedule + render_searches(state.searches) \
+            + render_studio_section(state, needs, held)
         _write_atomic(deck, text)
         report = {"rounds": state.revision_round, "pass_score": state.config.pass_score,
                   "needs_review": [p.value for p in needs],
@@ -641,7 +658,7 @@ class Studio:
                   "errors": state.errors}
         _write_atomic(out / "critique_report.json", json.dumps(report, indent=2, ensure_ascii=False))
         kit = write_kit(out, state.banners, deck, state.schedule_csv)
-        return {"notices": notices, "copy_deck": deck, "kit_zip": kit}
+        return {"notices": notices, "copy_deck": deck, "kit_zip": kit, "post_days": post_days}
 
 
 def review_split(state: CampaignState) -> tuple[list[Platform], list[Platform]]:
@@ -727,14 +744,46 @@ def write_kit(output_dir: Path, banners: dict[Platform, Path], deck: Path, sched
     return kit
 
 
+def render_searches(searches: list[SearchRecord] | None) -> str:
+    """The deck's list of search requests; "" when none were recorded for this run."""
+    if searches is None:
+        return ""
+    def cell(text: str) -> str:
+        return " ".join(text.split()).replace("|", "\\|")
+    lines = ["## Web searches (research step)", tavily_requests_line(searches),
+             "Requests that failed or found nothing are counted too: they may still cost a credit.", ""]
+    if searches:
+        lines += ["| # | Provider | Query | Results | Fell back to DuckDuckGo |", "| --- | --- | --- | --- | --- |"]
+    for i, r in enumerate(searches, 1):
+        fell_back = ("yes" if r.fell_back else "no") + (f" ({cell(r.error)})" if r.error else "")
+        lines.append(f"| {i} | {r.provider} | {cell(r.query)} | {r.results} | {fell_back} |")
+    return "\n".join(lines) + "\n\n"
+
+
+def render_assets(state: CampaignState) -> list[str]:
+    """Each platform's finished asset, once, followed by its cited lines and their sources."""
+    assert state.blueprint is not None
+    g = state.grounding
+    lines = ["## Platform deliverables", "Every line passed the copy checks. Citations are for your review; "
+             "they are removed from published text."]
+    for brief in state.blueprint.creative_briefs:
+        name = brief.platform.value
+        description = g.descriptions_by_platform.get(name, "") if g is not None else ""
+        d = build_deliverable(brief, description=description, visual=state.banners.get(brief.platform))
+        lines += ["", *render_deliverable(d, title=brief.headline, description=description)]
+        cited = g.cited_lines_by_platform.get(name, []) if g is not None else []
+        quoted = g.claims_by_platform.get(name, []) if g is not None else []
+        if cited or quoted:
+            lines.append("- Check each product line against its source:")
+        for line in cited:
+            lines += [f"  - {line.text}", *(f'    - Source: "{s}"' for s in line.sources)]
+        lines += [f"  - {fact} (quoted word for word)" for fact in quoted]
+    return lines
+
+
 def render_studio_section(state: CampaignState, needs: list[Platform], held: Collection[Platform] = ()) -> str:
     lines = ["## Campaign plan (Campaign Planner)"]
     lines += [f"{i}. **{s.step}** ({s.agent.value}): {s.detail}" for i, s in enumerate(state.plan_steps, 1)]
-    if state.deliverables:
-        lines += ["", "## Platform deliverables", "Built from the verified copy above; cited lines keep "
-                  "their source for review (citations are removed from published text)."]
-        for d in state.deliverables.values():
-            lines += ["", *render_deliverable(d.model_copy(update={"visual": state.banners.get(d.platform)}))]
     lines += ["", "## Creative & brand critique",
               f"Pass mark {state.config.pass_score:g}/10. Hard checks (dims, character limits, uncited "
               "claims, brand rules, budget maths, CTA) cap a score at 5. Revision rounds used: "

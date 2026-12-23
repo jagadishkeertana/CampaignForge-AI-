@@ -34,8 +34,9 @@ from campaignforge.memory.long_term import BrandMemory
 from campaignforge.memory.parse import parse_statement
 from campaignforge.memory.short_term import ConversationMemory
 from campaignforge.orchestrator import (CampaignError, _post_args, _write_text, budget_split_args,
-                                        render_copy_deck, write_report)
+                                        render_copy_deck, strip_citations, write_report)
 from campaignforge.rag.errors import RagError
+from campaignforge.rag.keep import Keep, KeptLine, covered, describe, released
 from campaignforge.rag.pipeline import BrandGrounder, Grounding, PlatformGrounding
 from campaignforge.schemas.blueprint import CampaignBlueprint
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, build_banner_tool
@@ -138,7 +139,33 @@ class ReviseResult:
     saved_rules: list[str]
     copy_deck: Path
     grounding: Grounding | None = None  # evidence for the merged copy (the studio's critic reads it)
+    removed: list[str] = field(default_factory=list)  # hashtags and cited facts the post no longer has
     drawn: dict[str, str] = field(default_factory=dict)  # every banner made, also one the queue already has
+
+
+def _evidence(primary_text: str, report: dict[str, Any], platform: str) -> Keep:
+    """The hashtags and cited product lines of one platform's current post."""
+    tags = tuple(t for line in primary_text.splitlines() if line.strip()
+                 and all(w.startswith("#") for w in line.split()) for t in line.split())
+    cited = [KeptLine(strip_citations(c["text"]).strip(), tuple(c["sources"]))
+             for c in report.get("cited_lines_by_platform", {}).get(platform, [])]
+    whole = [KeptLine(strip_citations(c).strip(), (c,), verbatim=True)
+             for c in report.get("claims_by_platform", {}).get(platform, [])]
+    return Keep(tags, tuple(cited + whole))
+
+
+def _removed(platform: str, had: Keep, asked: Keep, text: str, grounding: Grounding) -> list[str]:
+    """What the old post had and the new one does not, each with the reason."""
+    now = grounding.platforms[platform]
+    shown = [strip_citations(x).strip() for x in [c["text"] for c in now.cited] + now.claims]
+    failed = {e.text: e.reason for e in grounding.excluded if e.where in (f"{platform} kept line", f"{platform} hashtag")}
+
+    def why(item, kept) -> str:
+        return "as requested" if item not in kept else failed.get(getattr(item, "text", item), "no room in the post")
+
+    tags = set(re.findall(r"#\w+", text))
+    return ([f"{platform} hashtag {t} ({why(t, asked.hashtags)})" for t in had.hashtags if t not in tags]
+            + [f"{platform} cited line {k.text!r} ({why(k, asked.lines)})" for k in had.lines if not covered(k.text, shown)])
 
 
 def describe_copy_change(platform: str, before, after) -> list[str]:
@@ -187,6 +214,7 @@ def revise_campaign(
     plan = parse_edit(instruction, platforms_now, client)
     warnings: list[str] = list(plan.notes)
     changes: list[str] = []
+    removed: list[str] = []
     tz = tz or now().astimezone().tzinfo
     queue = queue or default_queue(output_dir)
 
@@ -209,25 +237,35 @@ def revise_campaign(
             raise CampaignError("copy changes need brand grounding (Pillar 3)")
         grounder._tone_overrides = dict(conversation.state.tone)
         grounder.kept_ctas = tuple(b.cta for p, b in old.items() if p not in plan.platforms)
+        # A new tone is not a request to drop facts: the grounder puts back what the rewrite loses.
+        had = {p: _evidence(old[p].primary_text, previous, p) for p in plan.platforms}
+        keep = {p: released(instruction, k) for p, k in had.items()}
         context = [*(guidance(plan.platforms) if guidance else ()), *conversation.context(),
+                   *(f"The {p} post must keep {describe(k)}" for p, k in keep.items() if k != Keep()),
                    f"Change request for {', '.join(plan.platforms)}: {instruction}"]
+        grounder.keep = keep
         try:
             revised, grounding = grounder.ground(client, _sub_blueprint(blueprint, plan.platforms),
                                                  ref.request, context)
         except RagError as exc:
             raise CampaignError(str(exc)) from exc
+        finally:
+            grounder.keep = {}
         for brief in revised.creative_briefs:
             new[brief.platform.value] = brief
         for platform in plan.platforms:
             rejected = [e for e in grounding.excluded
-                        if e.where.startswith(f"{platform} ") and "first draft" not in e.where]
+                        if e.where.startswith(f"{platform} ") and "first draft" not in e.where
+                        and e.where != f"{platform} kept line"]   # these are in `removed`
             if rejected:
                 warnings.append(
                     f"{platform}: {len(rejected)} rewritten line(s) failed the copy checks and were "
                     + ("replaced by safe defaults" if grounding.copy_mode == "strict"
                        else "dropped after one rewrite")
-                    + " (see 'Excluded as unverified' in the copy deck): "
-                    + "; ".join(f"{e.text!r} ({e.reason})" for e in rejected[:3]))
+                    + (" (see 'Excluded as unverified' in the copy deck): "
+                       + "; ".join(f"{e.text!r} ({e.reason})" for e in rejected[:3]) if write_files
+                       # a studio deck goes into kit.zip, which never quotes rejected text
+                       else " (see excluded_unverified in grounding_report.json)"))
             before, after = old[platform], new[platform]
             if (before.headline, before.primary_text, before.cta) == (after.headline, after.primary_text, after.cta):
                 why = (" (the strict copy rules leave little room)"
@@ -235,6 +273,7 @@ def revise_campaign(
                 warnings.append(f"{platform}: the rewrite produced the same copy{why}; nothing changed.")
             else:
                 changes += describe_copy_change(platform, before, after)
+                removed += _removed(platform, had[platform], keep[platform], after.primary_text, grounding)
         # keep the other platforms' evidence in the deck
         for platform, claims in previous.get("claims_by_platform", {}).items():
             if platform not in plan.platforms:
@@ -312,7 +351,7 @@ def revise_campaign(
 
     deck = output_dir / "copy_deck.md"
     result = ReviseResult(blueprint, plan, changes, updated, banners, warnings, saved_rules, deck, grounding,
-                          drawn)
+                          removed, drawn)
     if write_files:
         _write_files(result, output_dir, ref, registry, queue, posts, platforms_now,
                      now().astimezone(tz).strftime("%Y-%m-%d %H:%M"))
@@ -337,7 +376,7 @@ def _write_files(result: ReviseResult, output_dir: Path, ref, registry: ToolRegi
                   "status": p["status"]} for p in queue.list_posts() if p["id"] in ref.post_ids]
     _write_text(result.copy_deck, render_copy_deck(
         blueprint, budget.data, {k: v for k, v in all_banners.items() if v}, post_rows,
-        ref.research_notes, result.warnings, generated, grounding))
+        ref.research_notes, result.warnings + [f"removed: {r}" for r in result.removed], generated, grounding))
     _write_text(output_dir / "campaign_blueprint.json", blueprint.model_dump_json(indent=2))
     if grounding is not None:
         write_report(output_dir, grounding)
@@ -416,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
           + (f"; tone={next(iter(plan.tone.values()))!r}" if plan.tone else ""))
     for change in result.changes or ["No visible change."]:
         print(f"Changed: {change}")
+    for item in result.removed:
+        print(f"Removed: {item}")
     for rule in result.saved_rules:
         print(f"Saved to brand memory: {rule}")
     for warning in result.warnings:

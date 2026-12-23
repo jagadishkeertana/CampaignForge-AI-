@@ -39,6 +39,7 @@ from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
 
 MAX_LINE_CHARS = 200
 MAX_FACTS_PER_LINE = 4
+MAX_LISTED_TERMS = 200   # document terms listed for the writer (the checker always uses them all)
 
 # Commercial promises the strict gate kept out through its allow list.
 _COMMERCIAL = re.compile(
@@ -104,6 +105,57 @@ class CheckedLine:
     def render(self) -> str:
         """Text plus citations, for the copy deck and grounding report."""
         return " ".join([self.text, *self.citations])
+
+
+# ---------- the checker's word lists, for the writer ---------------------------------------
+def _split_top(rx: str) -> list[str]:
+    """The alternatives of a pattern: split at "|" outside brackets."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(rx):
+        if rx[i] == "\\":
+            i += 1
+        elif rx[i] in "([":
+            depth += 1
+        elif rx[i] in ")]":
+            depth -= 1
+        elif rx[i] == "|" and not depth:
+            parts.append(rx[start:i])
+            start = i + 1
+        i += 1
+    return [*parts, rx[start:]]
+
+
+def pattern_words(rx: str) -> list[str]:
+    """The words a word-list pattern matches, readable: r"track\\w*|cuts?" -> track*, cut, cuts.
+    "*" stands for any ending. Only the syntax these lists use is understood; anything else is an
+    error, so a new kind of pattern cannot be left out of the writer's list unnoticed."""
+    out: list[str] = []
+    for alternative in _split_top(rx):
+        forms, rest = [""], alternative
+        while rest:
+            if rest.startswith("("):
+                depth, end = 0, 0
+                for end, ch in enumerate(rest):
+                    depth += (ch == "(") - (ch == ")")
+                    if not depth:
+                        break
+                inner = rest[1:end].removeprefix("?:")
+                options, rest = ([] if r"\w+" in inner else pattern_words(inner)), rest[end + 1:]
+            elif rest.startswith("["):
+                end = rest.index("]")
+                options, rest = list(rest[1:end]), rest[end + 1:]
+            elif token := next((t for t in (r"\w*", r"\s+", r"\s?", r"\b") if rest.startswith(t)), None):
+                options, rest = [{r"\w*": "*", r"\s+": " ", r"\s?": "", r"\b": ""}[token]], rest[len(token):]
+            elif re.match(r"[\w '%-]", rest):
+                options, rest = [rest[0]], rest[1:]
+            else:
+                raise ValueError(f"cannot read the word list pattern at {rest[:20]!r}")
+            if rest.startswith("?"):
+                options, rest = ["", *options], rest[1:]
+            forms = [f + o for f in forms for o in options]
+        out += forms
+    stems = tuple(w[:-1] for w in out if w.endswith("*"))
+    return [w for w in dict.fromkeys(out) if w and (w.endswith("*") or not w.startswith(stems))]
 
 
 # ---------- small helpers ----------------------------------------------------------------
@@ -283,6 +335,19 @@ class CopyChecker:
     def blocked(self) -> frozenset[str]:
         """Single-word product names after dropping ordinary words and negations."""
         return self._blocked
+
+    def uncited_words(self) -> dict[str, list]:
+        """What _uncited() rejects, as words, read from the same patterns and document terms:
+        "words", "document_terms", and "never_together" (a word of the first list near one of the
+        second). Product names are in `blocked` and the names given to __init__."""
+        words = [w for pattern in (_CLAIM_WORDS, _COMMERCIAL, _SOCIAL, _OUTCOME_VERB, _SELF_REFERENCE)
+                 for w in pattern_words(pattern.pattern)]
+        words = list(dict.fromkeys(words))
+        stems = tuple(w[:-1] for w in words if w.endswith("*"))
+        terms = [t for t in sorted(self._doc_only) if t.isalpha() and t not in words and not t.startswith(stems)
+                 and t not in self._blocked]
+        return {"words": words, "document_terms": terms[:MAX_LISTED_TERMS],
+                "never_together": [pattern_words(_ABSOLUTE), pattern_words(_CAPABILITY)]}
 
     @property
     def usable(self) -> list[Fact]:

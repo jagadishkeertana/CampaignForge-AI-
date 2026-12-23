@@ -193,7 +193,9 @@ if job["schedule"]:
     with st.expander("Day-by-day plan"):
         st.dataframe(rows, hide_index=True, width="stretch")
     if not running:
-        st.caption(f"{job['queued_posts']} post(s) queued, waiting for approval.")
+        st.caption(f"{job['queued_posts']} post(s) queued, waiting for approval. In the queue_status column, "
+                   "queued = in the queue; held = needs review, cannot be approved yet; planned = a post day with "
+                   "nothing in the queue; empty = no post that day.")
 
 if job["kit_ready"]:
     try:

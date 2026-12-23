@@ -1,8 +1,10 @@
 """python -m campaignforge.studio run [options] "your campaign request"
 python -m campaignforge.studio revise --session NAME "what to change"
+python -m campaignforge.studio revise --output-dir FOLDER "what to change"
 
 The Week 2 multi-agent studio: plan, create, critique and revise, then a kit for review.
-`revise` changes a finished run (made with --session): only what you name is rewritten, the critic
+`revise` changes a finished run, named by its --session or by its folder (--output-dir, for runs
+started from the API or a UI; the folder then keeps the memory for later turns). Only what you name is rewritten, the critic
 scores it again, and the deck, reports and kit.zip are rebuilt.
 Nothing is published: passing posts wait in the publish queue for your approval.
 """
@@ -24,18 +26,18 @@ from campaignforge.llm.tracker import CostTracker
 from campaignforge.memory.long_term import DEFAULT_PATH as MEMORY_PATH
 from campaignforge.memory.long_term import BrandMemory, MemoryError_
 from campaignforge.memory.short_term import DEFAULT_DIR as SESSIONS_DIR
-from campaignforge.memory.short_term import CampaignRef, ConversationMemory
+from campaignforge.memory.short_term import MAX_NOTES_CHARS, CampaignRef, ConversationMemory
 from campaignforge.orchestrator import CampaignError
 from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.run_campaign import image_provider, review_command
 from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
 from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
                                             parse_budget, prepare_output_dir)
-from campaignforge.studio.revise import revise_studio
+from campaignforge.studio.revise import open_conversation, revise_studio
 from campaignforge.studio.state import CampaignState, RunConfig
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, DEFAULT_LOGO, resolve_logo
 from campaignforge.tools.registry import ToolError
-from campaignforge.tools.search import searcher_from_settings
+from campaignforge.tools.search import SearchLog, searcher_from_settings, tavily_requests_line
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -60,7 +62,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     _shared_options(run)
     revise = sub.add_parser("revise", help="change a finished run: rewrite, critique, rebuild the kit")
     revise.add_argument("instruction", nargs="+", help="what to change, in plain English")
-    revise.add_argument("--session", required=True, help="the --session name of the run")
+    which = revise.add_mutually_exclusive_group(required=True)
+    which.add_argument("--session", help="the --session name of the run")
+    which.add_argument("--output-dir", type=Path,
+                       help="the folder of a finished studio run, e.g. outputs\\api\\RUN (no session needed)")
     _shared_options(revise)
     return parser.parse_args(argv)
 
@@ -125,13 +130,15 @@ def make_deps(args: argparse.Namespace, copy_mode: str) -> StudioDeps:
     grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider), docs_dir=args.docs,
                              memory=memory, copy_mode=copy_mode)
     print(f"Model: {provider.name} / {provider.model}")
+    log = SearchLog()
     return StudioDeps(client=client, grounder=grounder, image_provider=image_provider(args.images, settings),
                       memory=memory, brand_color=args.brand_color,
                       # --logo, else CAMPAIGNFORGE_LOGO (environment or .env); a missing
                       # default is a run warning (graph designer step), not an error
                       logo_path=args.logo or resolve_logo(getattr(settings, "campaignforge_logo", DEFAULT_LOGO)),
                       max_posts_per_platform=args.max_posts, post_hour=args.post_hour,
-                      start_date=args.start_date, searcher=searcher_from_settings(settings))
+                      start_date=args.start_date, search_log=log,
+                      searcher=searcher_from_settings(settings, log=log))
 
 
 def print_telemetry(tracker: CostTracker) -> None:
@@ -151,7 +158,8 @@ def revise_main(args: argparse.Namespace) -> int:
         return 2
     try:
         deps = make_deps(args, "cited")   # revise_studio uses the run's own copy mode
-        conversation = ConversationMemory(args.session, args.sessions_dir, client=deps.client)
+        conversation = (ConversationMemory(args.session, args.sessions_dir, client=deps.client) if args.session
+                        else open_conversation(args.output_dir, args.sessions_dir, deps.client))
         revision = revise_studio(deps, conversation, " ".join(args.instruction).strip())
     except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_, ToolError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -159,6 +167,8 @@ def revise_main(args: argparse.Namespace) -> int:
     result, state = revision.result, revision.state
     for change in result.changes or ["No visible change."]:
         print(f"Changed: {change}")
+    for item in result.removed:
+        print(f"Removed: {item}")
     for rule in result.saved_rules:
         print(f"Saved to brand memory: {rule}")
     if revision.changed:
@@ -208,13 +218,15 @@ def main(argv: list[str] | None = None) -> int:
             conversation.set_campaign(CampaignRef(
                 request=request, output_dir=str(args.output_dir),
                 platforms=[b.platform.value for b in state.blueprint.creative_briefs],
-                post_ids=state.queued_post_ids, research_notes=state.research_notes[:4000]))
+                post_ids=state.queued_post_ids, research_notes=state.research_notes[:MAX_NOTES_CHARS]))
     except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     print()
     print("\n".join(summary(state)))
+    if state.searches is not None:   # not in summary(): a revise prints that too, and searches nothing
+        print(tavily_requests_line(state.searches))
     print_telemetry(deps.client.tracker)
     missing = incomplete_stages(state)
     if missing:  # exit 0 only for a complete kit

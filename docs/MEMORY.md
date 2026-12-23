@@ -63,6 +63,13 @@ python -m campaignforge.memory session launch1
   `python -m campaignforge.studio revise --session NAME "..."`: the critic scores the changed
   platforms again, and the deck, reports and `kit.zip` are rebuilt. A post that fails is held as
   `needs_review` and cannot be approved. The plain command refuses a studio folder.
+- Runs started from the API or a UI have no session. Name the folder instead:
+  `python -m campaignforge.studio revise --output-dir outputs\api\RUN "..."`. The memory for later
+  turns is then `session.json` in that folder. If a named session already made or last revised the
+  run, that session is used, so a campaign never has two memories.
+- Hashtags and cited facts survive a change of tone: what the rewrite leaves out is put back through
+  the same claim checks. Ask to remove or replace them ("remove the hashtags", "don't mention the
+  price") to let them go. Everything removed is printed (`Removed: ...`) and listed in the deck.
 - The change is read into a plan (platforms, copy and/or banner, tone) by patterns, or by
   the model if no pattern matches; it prints the plan it used.
 - Only the named platforms are rewritten, through the same Pillar 3 checks, with the

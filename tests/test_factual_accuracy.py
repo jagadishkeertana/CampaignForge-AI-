@@ -344,7 +344,7 @@ def test_t5_end_to_end_unsupported_feature_is_removed_not_amplified(tmp_path):
     assert "ai voice cloning" in unsupported and "audio" in unsupported
     # The blocked headline never reached the critic (rejection itself: test_hallucination_regressions).
     assert not any("Audio workflows" in i for c in state.critique_history for i in c.unsupported_implications)
-    assert "Scaling high-quality audio production" not in deck.split("## Copy")[0]   # campaign summary
+    assert "Scaling high-quality audio production" not in deck.split("## Platform deliverables")[0]   # campaign summary
     assert "49 US dollars" in deck                          # cited pricing kept
 
 

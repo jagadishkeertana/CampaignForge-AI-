@@ -1,6 +1,7 @@
 """Revise a finished studio run: change what was asked, critique it, rewrite the whole kit.
 
 python -m campaignforge.studio revise --session s1 "Make the LinkedIn tone more executive"
+python -m campaignforge.studio revise --output-dir outputs\\api\\RUN "Make the LinkedIn tone more executive"
 
 campaignforge.revise (Week 1) knows nothing about the critic, state.json or kit.zip, and must
 not import this package. So the studio wraps it:
@@ -26,7 +27,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from campaignforge.memory.short_term import ConversationMemory
+from campaignforge.memory.short_term import (MAX_NOTES_CHARS, CampaignRef, ConversationMemory, SessionError, SessionState,
+                                             Turn)
 from campaignforge.orchestrator import CampaignError
 from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.revise import ReviseResult, _same_file, revise_campaign
@@ -39,7 +41,7 @@ from campaignforge.tools.publisher import PublishQueue
 
 PREFIX = "revise: "
 OUTPUT_FILES = ("copy_deck.md", "campaign_blueprint.json", "grounding_report.json", "critique_report.json",
-                "kit.zip", "state.json")
+                "schedule.csv", "kit.zip", "state.json")
 # The fields LangGraph appends to instead of replacing (state.py); there is no graph here.
 _APPENDED = frozenset(n for n, f in CampaignState.model_fields.items() if operator.add in f.metadata)
 
@@ -84,6 +86,65 @@ def load_run(output_dir: Path) -> CampaignState:
     return state
 
 
+def _files_here(state: CampaignState, output_dir: Path) -> CampaignState:
+    """state.json records paths as the run saw them (inside a container, or before the folder was
+    moved). Where such a file is gone but this folder has it, use this one."""
+    def here(path: Path | None, folder: Path) -> Path | None:
+        if path is None or Path(path).is_file():
+            return path
+        found = folder / str(path).replace("\\", "/").rsplit("/", 1)[-1]
+        return found if found.is_file() else path
+
+    return state.model_copy(update={
+        "schedule_csv": here(state.schedule_csv, output_dir),
+        "banners": {p: here(path, output_dir / "banners") for p, path in state.banners.items()}})
+
+
+FOLDER_SESSION = "session"   # <run folder>/session.json
+
+
+def open_conversation(output_dir: Path, sessions_dir: Path, client: Any = None) -> ConversationMemory:
+    """The short-term memory of a finished run named by its folder.
+
+    A named session that made or last revised this run is used, so one campaign never has two
+    memories. Otherwise the run folder gets its own (session.json), started from state.json: an
+    API or UI run has none. Nothing is saved until the revision records something."""
+    output_dir = Path(output_dir)
+    state = load_run(output_dir)
+    saved_at = (output_dir / "state.json").stat().st_mtime
+    named = []
+    for path in Path(sessions_dir).glob("*.json"):
+        try:
+            ref = SessionState.model_validate_json(path.read_text("utf-8")).campaign
+        except (OSError, ValidationError):
+            continue
+        # Older than state.json: the folder was run again (--overwrite) after that session.
+        if ref is not None and Path(ref.output_dir).resolve() == output_dir.resolve() \
+                and path.stat().st_mtime >= saved_at:
+            named.append(path)
+    if named:
+        try:
+            return ConversationMemory(max(named, key=lambda p: p.stat().st_mtime).stem, sessions_dir, client=client)
+        except SessionError:   # a file name --session would not accept either
+            pass
+    conversation = ConversationMemory(FOLDER_SESSION, output_dir, client=client)
+    memory = conversation.state
+    if memory.campaign is None:
+        assert state.blueprint is not None
+        queue = publisher.default_queue(output_dir)
+        known = {*state.queued_post_ids, *state.post_days}
+        ids = [p["id"] for p in queue.list_posts() if p["id"] in known or p["status"] == publisher.NEEDS_REVIEW]
+        memory.campaign = CampaignRef(
+            request=state.config.request, output_dir=str(output_dir), post_ids=sorted(ids),
+            platforms=[b.platform.value for b in state.blueprint.creative_briefs],
+            research_notes=state.research_notes[:MAX_NOTES_CHARS])
+        memory.turns = [Turn(role="user", text=" ".join(state.config.request.split())[:4000],
+                             at=conversation._now())]
+    else:
+        memory.campaign.output_dir = str(output_dir)   # the folder may have been moved
+    return conversation
+
+
 def merge_updates(state: CampaignState, updates: dict[str, Any]) -> CampaignState:
     return state.model_copy(update={
         k: [*getattr(state, k), *v] if k in _APPENDED else v for k, v in updates.items()})
@@ -93,9 +154,9 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
     ref = conversation.state.campaign
     if ref is None:
         raise CampaignError("this session has no campaign yet; run python -m campaignforge.studio run "
-                            "--session NAME first")
+                            "--session NAME first, or name a finished run with --output-dir")
     output_dir = Path(ref.output_dir)
-    old = load_run(output_dir)
+    old = _files_here(load_run(output_dir), output_dir)
     studio = Studio(deps, output_dir)
     before = studio._usage()
 
@@ -137,6 +198,7 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
         posts, warnings = studio.queue_posts(state, unqueued)
         new_ids += [p["post_id"] for p in posts]
         ids += [i for i in new_ids if i not in ids]
+        state = state.model_copy(update={"post_days": {**state.post_days, **{p["post_id"]: p["day"] for p in posts}}})
         state = _finish(studio, state, changed, needs, ids, warnings)
         save_state(state, output_dir / "state.json")
         conversation.set_campaign(ref.model_copy(update={"post_ids": ids}))
@@ -176,7 +238,8 @@ def _apply_result(old: CampaignState, studio: Studio, result: ReviseResult) -> t
                 studio._checkers[p] = BrandGrounder._checker(result.grounding)
     # What the last critique said about these platforms no longer holds.
     stale = tuple(s for p in changed for s in (f"{p.value}: {NEEDS_REVIEW.lower()}", f"critic could not score {p.value}:"))
-    warnings = [w for w in old.warnings if not w.startswith(stale)] + [PREFIX + w for w in result.warnings]
+    warnings = [w for w in old.warnings if not w.startswith(stale)] + [
+        PREFIX + w for w in [*result.warnings, *(f"removed: {r}" for r in result.removed)]]
     if studio.logo_warning and result.drawn and studio.logo_warning not in warnings:
         warnings.append(studio.logo_warning)
     return old.model_copy(update={"blueprint": result.blueprint, "grounding": grounding, "banners": banners,

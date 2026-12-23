@@ -22,6 +22,7 @@ from .facts import (BRAND, FACTS, PLAYBOOK, BrandRules, Fact, blocked_names, doc
                     extract_facts, parse_brand_rules,
                     restricted_pages)
 from .ingest import load_folder, split_sentences
+from .keep import Keep, covered
 from .screen import has_emoji, normalise_copy, screen, strip_emoji
 from .store import HybridIndex
 from .topics import find_banned_topic, priced_plan_names
@@ -108,11 +109,12 @@ Two kinds of line:
 2. Everything else (headline, hook, body, description, cta, hashtags) states NO product
    facts. Statements, questions and instructions are all fine. These lines must not contain:
    product or integration names (see "product_names"); numbers, prices or percentages;
-   claim words (free, save, faster, secure, integrates, connects, automates, helps, all,
-   every, never, only, best, guaranteed ...); social proof or outcomes (rated, reviews,
-   customers, clients, users, recommended, favourite, popular, results, love, switch, most,
-   many, everyone); "we", "our", "it" or "the platform/product/tool"; brackets; or product
-   terms from the documents. Prefer words from "ordinary_words".
+   any word in "never_in_uncited_lines" ("*" = any ending: "track*" also bans "tracking");
+   that list has the claim words (free, save, faster, automation, hours, every ...),
+   social proof or outcomes (reviews, customers, results, many ...), "we", "our", "it", "the
+   platform/product/tool" and product terms from the documents; its "never_together" groups
+   may not meet in one line ("complete visibility"); brackets. One such word deletes the whole
+   line, so read each line again before you answer. Prefer words from "ordinary_words".
 Social proof, outcomes, numbers and product names are allowed only inside a claim that
 cites a fact saying them. Never write citations or brackets: code adds them.
 Write the hook, every body line, every claim and the description as a full sentence in
@@ -278,6 +280,8 @@ class Grounding:
         for item in data.get("excluded_unverified", []):
             result.exclude(item.get("where", ""), item.get("text", ""), item.get("reason", ""))
         result.warnings = list(data.get("warnings", []))
+        retry = data.get("writer_retry") or {}
+        result.retry = dict(retry) if retry.get("retried") else {}   # to_json() writes {} as retried: false
         return result
 
     def to_json(self) -> str:
@@ -344,6 +348,8 @@ class BrandGrounder:
         # Set by a partial rewrite (studio copywriter, revise): CTAs the untouched platforms keep,
         # so a fallback never repeats one of them.
         self.kept_ctas: tuple[str, ...] = ()
+        # Set by a revision: platform -> hashtags and cited lines the rewrite must not lose.
+        self.keep: dict[str, Keep] = {}
 
     @property
     def index_path(self) -> Path:
@@ -425,6 +431,7 @@ class BrandGrounder:
                 result.facts = extract_facts(index.chunks, [h.chunk.chunk_id for h in found.hits])
             else:
                 result.guidance = [f"{h.chunk.text} {h.chunk.citation}" for h in found.hits]
+        self._add_kept_facts(index, result)
         self._drop_banned_topics(index, result)
         if self.ensure_product_line:
             self._find_anchor(index, result)
@@ -432,6 +439,15 @@ class BrandGrounder:
             result.warnings.append("Vector search was unavailable; keyword search only was used.")
         result.enabled_claims = any(not f.negated for f in result.facts)
         return result
+
+    def _add_kept_facts(self, index: HybridIndex, result: Grounding) -> None:
+        """The facts behind lines a revision keeps, when this search did not return them."""
+        missing = {s for k in self.keep.values() for line in k.lines for s in line.sources}
+        missing -= {f.render() for f in result.facts}
+        if missing:
+            for fact in extract_facts(index.chunks, [c.chunk_id for c in index.chunks]):
+                if fact.render() in missing:
+                    result.facts.append(replace(fact, fact_id=f"K{len(result.facts) + 1}"))
 
     @staticmethod
     def _drop_banned_topics(index: HybridIndex, result: Grounding) -> None:
@@ -510,8 +526,14 @@ class BrandGrounder:
         if cited:
             checker = self._checker(result)
             del payload["approved_words"]
-            payload["ordinary_words"] = " ".join(sorted((result.vocabulary | EXECUTIVE_WORDS)
-                                                        - checker.blocked))
+            # Only words an uncited line may really use: the vocabulary also has "take" and "track".
+            payload["ordinary_words"] = " ".join(
+                w for w in sorted((result.vocabulary | EXECUTIVE_WORDS) - checker.blocked)
+                if checker.check(CitedLine(text=w)).ok)
+            banned = checker.uncited_words()
+            payload["never_in_uncited_lines"] = {
+                "words": ", ".join(banned["words"]), "document_terms": ", ".join(banned["document_terms"]),
+                "never_together": [", ".join(group) for group in banned["never_together"]]}
             payload["product_names"] = sorted(checker.blocked | result.names)
             if rejections:
                 payload["previous_rejections"] = rejections
@@ -759,6 +781,8 @@ class BrandGrounder:
         if allowed and not chosen and not cited_lines:
             result.warnings.append(f"{name}: the writer selected no product facts.")
         chosen = [f for f in chosen if f.fact_id not in already]
+        keep = self.keep.get(name, Keep())
+        restored = self._restore_kept(name, keep, result, checker, cited_lines, chosen)
 
         lines = []
         if name == "youtube" and (rules.hook_seconds or (copy and copy.hook)):
@@ -773,8 +797,11 @@ class BrandGrounder:
         cited_shown: list[dict[str, Any]] = []
         product_block = len(lines)   # where the cited product lines start
         length = sum(len(x) + 2 for x in lines)
+        reserved = sum(len(line.render()) + 1 for line in restored)   # a kept line goes before a new one
         for line in cited_lines:
-            if length + len(line.render()) + 1 > MAX_BODY_CHARS:
+            if line in restored:
+                reserved -= len(line.render()) + 1
+            if length + reserved + len(line.render()) + 1 > MAX_BODY_CHARS:
                 result.exclude(f"{name} claim", line.text, "post is too long")
                 continue
             cited_shown.append({"text": line.render(), "sources": list(line.sources)})
@@ -796,8 +823,10 @@ class BrandGrounder:
             self._add_anchor(name, result, checker, lines, cited_shown, claims, before=product_block)
 
         limit = rules.max_hashtags.get(name, 5)
+        if keep.hashtags:   # the writer's own tags only fill a slot that a kept one lost
+            limit = min(limit, len(keep.hashtags))
         tags: list[str] = []
-        for tag in (copy.hashtags if copy else []):
+        for tag in [*keep.hashtags, *(copy.hashtags if copy else [])]:
             word = tag.strip().lstrip("#")
             spoken = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", word).lower()
             reason = None if re.fullmatch(r"[A-Za-z0-9]+", word) else "not a single word"
@@ -820,6 +849,44 @@ class BrandGrounder:
             description = end_sentence(description)
         result.platforms[name] = PlatformGrounding(description, claims, cited_shown)
         return {"headline": headline, "primary_text": "\n\n".join(lines), "cta": cta}
+
+    def _restore_kept(self, name: str, keep: Keep, result: Grounding, checker: CopyChecker | None,
+                      cited_lines: list, chosen: list[Fact]) -> list:
+        """Put back the kept product lines whose fact the rewrite no longer states, through the
+        same checks as a written line. Changes `cited_lines` and `chosen` (verbatim facts); returns
+        the cited lines it added. A line that fails is excluded, and the revision lists it."""
+        from campaignforge.memory.apply import banned_in
+        facts = {f.render(): f for f in result.facts if not f.negated}
+        added: list = []
+        for line in keep.lines:
+            if covered(line.text, [c.text for c in cited_lines] + [f.text for f in chosen]):
+                continue
+            behind = [facts[s] for s in line.sources if s in facts]
+            if not behind or len(behind) < len(line.sources):
+                result.exclude(f"{name} kept line", line.text,
+                               "its source is no longer a usable brand fact (documents changed, or a banned topic)")
+                continue
+            ids, reason = [f.fact_id for f in behind], None
+            for sentence in (split_sentences(line.text) if checker is not None else []):
+                if covered(sentence, [c.text for c in cited_lines]):
+                    continue
+                reason = self._cited_reason(sentence, ids, name, result, checker)
+                if reason:
+                    break
+                same = [i for i, c in enumerate(cited_lines) if set(c.fact_ids) & set(ids)]
+                # "It connects ..." must follow the line that names the product.
+                at = same[0] + 1 if same and sentence.startswith(("It ", "Its ", "They ")) else len(cited_lines)
+                checked = checker.check(CitedLine(text=sentence, fact_ids=ids))
+                cited_lines.insert(at, checked)
+                added.append(checked)
+            if checker is None or (reason and line.verbatim):   # the fact itself, word for word
+                word = banned_in(behind[0].text, result.rules.banned_words)
+                reason = f"uses a banned word: {word!r}" if word else None
+                if not reason:
+                    chosen[:0] = [f for f in behind if f not in chosen]
+            if reason:
+                result.exclude(f"{name} kept line", line.text, reason)
+        return added
 
     @staticmethod
     def _names_product(result: Grounding, cited_shown: list[dict[str, Any]], claims: list[str]) -> bool:

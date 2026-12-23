@@ -163,7 +163,7 @@ def test_research_failure_is_not_fatal(env):
 
 def test_research_stuck_in_a_loop_is_stopped(env):
     go, _, _ = env
-    result = go(Scripted(*[turn(call=True) for _ in range(5)]))
+    result = go(Scripted(*[turn(call=True) for _ in range(7)]))
     assert any("step limit" in w for w in result.warnings)
 
 

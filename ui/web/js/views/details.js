@@ -1,6 +1,6 @@
 // Schedule, research and run log.
 import { announce, arrive, emptyState, h } from '../dom.js';
-import { AGENTS, agentName, count, duration, isRunning, money, notice, scheduleSummary } from '../format.js';
+import { AGENTS, agentName, count, duration, isRunning, money, notice, postLabel, scheduleSummary } from '../format.js';
 import { researchSections } from '../evidence.js';
 import { longText } from './overview.js';
 
@@ -46,7 +46,7 @@ export function scheduleTab(c) {
   const name = (key) => c.platforms.find((p) => p.platform === key)?.name ?? key;
   const sum = (key) => s.platforms.reduce((t, p) => t + p[key], 0);
   const dayCell = (cell) => h('td', { class: `num${cell?.post ? ' is-post' : ''}` },
-    cell ? money(cell.spend_usd) : '–', cell?.post ? h('span', { class: 'post-tag' }, 'Post') : null);
+    cell ? money(cell.spend_usd) : '–', cell?.post ? h('span', { class: 'post-tag' }, postLabel(cell)) : null);
   const estimates = (clicks, leads) => [h('span', {}, `${num(clicks)} est. clicks`), h('span', {}, `${exact(leads)} est. leads`)];
   const days = s.days.map((d) => {
     const all = Object.values(d.cells);
@@ -87,6 +87,8 @@ export function scheduleTab(c) {
       (c.assumptions ?? []).length ? [h('h3', { class: 'assumed' }, 'Assumptions'),
         h('ul', { class: 'messages' }, c.assumptions.map((t) => h('li', {}, t)))] : null),
     h('section', { class: 'block' }, h('h2', {}, `${count(s.days.length, 'day')}, day by day`),
+      c.schedule.some((r) => r.queue_status) ? h('p', { class: 'muted small' },
+        'Queued: a post waits for approval. Held: it needs review and cannot be approved yet. Planned: a posting day with nothing in the queue.') : null,
       filter,
       table('Day by day schedule', 'days',
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Day'),

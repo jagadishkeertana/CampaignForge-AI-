@@ -75,6 +75,7 @@ from campaignforge.rag.topics import find_banned_topic
 from campaignforge.rag.screen import has_emoji, normalise_copy
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platform
 from campaignforge.studio import limits as platform_limits
+from campaignforge.studio.formats import SCRIPT_AIM_WORDS, SCRIPT_MIN_WORDS
 from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
 from campaignforge.studio.formats import headline_problem
 from campaignforge.tools.budget import SPLIT_MATCH_PCT, StatedSplit, stated_split
@@ -643,6 +644,16 @@ def blocked_words_fix(report: HardCheckReport) -> str | None:
             f"dropped lines using them){tail}.")
 
 
+def short_script_fix(state: CampaignState, platform: Platform) -> str | None:
+    """A 30-second script that would leave the narrator silent for a third of the ad."""
+    d = state.deliverables.get(platform)
+    if d is None or d.format != "video_script_30s" or d.script_words >= SCRIPT_MIN_WORDS:
+        return None
+    return (f"Lengthen the YouTube voiceover from {d.script_words} to {SCRIPT_AIM_WORDS}-{SCRIPT_MAX_WORDS} spoken "
+            f"words: write 4 body lines of 7 to 9 words about the reader's day, and 2 claims that each cite a "
+            f"different fact.")
+
+
 def fallback_fixes(report: HardCheckReport, state: CampaignState) -> list[str]:
     audience = state.blueprint.target_audience.persona  # type: ignore[union-attr]
     avoid = (", without " + ", ".join(f"'{w}'" for w in report.blocked_words)) if report.blocked_words else ""
@@ -1193,6 +1204,9 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
         llm_fixes, dropped = vet_fixes(llm_fixes, state, platform, checker_for(platform),
                                        {str(r.value) for r in _applies(brand_rules, "banned_word", platform)},
                                        preferred_ctas(state, brand_rules, platform))
+        short = short_script_fix(state, platform)
+        if short:   # advice only: no hard failure and no cap below the one for any listed fix
+            llm_fixes = [short, *llm_fixes]
         weak = headline_problem(_brief(state, platform).headline)
         if weak == "empty":   # "Watch now": rewrite it, whatever the LLM scored
             score = min(score, EMPTY_HEADLINE_CAP)

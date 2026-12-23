@@ -129,14 +129,16 @@ def current_agent(job: Job) -> str | None:
 
 
 def schedule_rows(path: Path | None) -> list[dict[str, Any]]:
-    """schedule.csv for the UI (day, platform, spend, estimates, post yes/no); [] if unreadable."""
+    """schedule.csv for the UI (day, platform, spend, estimates, post yes/no, queue_status); [] if unreadable."""
     if path is None:
         return []
     try:
         with Path(path).open(newline="", encoding="utf-8") as handle:
             return [{"day": int(r["day"]), "platform": r["platform"], "spend_usd": float(r["spend_usd"]),
                      "est_clicks": float(r["est_clicks"]), "est_leads": float(r["est_leads"]),
-                     "post": r["post"] == "yes"} for r in csv.DictReader(handle)]
+                     "post": r["post"] == "yes",
+                     "queue_status": r.get("queue_status") or ""}   # "": a run made before the column
+                    for r in csv.DictReader(handle)]
     except (OSError, KeyError, ValueError):
         return []
 
@@ -215,7 +217,7 @@ def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> 
         from campaignforge.rag.pipeline import BrandGrounder
         from campaignforge.run_campaign import image_provider
         from campaignforge.tools.banner import resolve_logo
-        from campaignforge.tools.search import searcher_from_settings
+        from campaignforge.tools.search import SearchLog, searcher_from_settings
 
         # The process environment (Docker) wins; otherwise the value in .env, like every other setting.
         images = (os.environ.get("CAMPAIGNFORGE_IMAGES") or get_settings().campaignforge_images).strip().lower()
@@ -229,9 +231,10 @@ def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> 
         grounder = BrandGrounder(rag_index, build_embedder(settings, provider), docs_dir=docs_dir,
                                  memory=memory, copy_mode=config.copy_mode)
         logo = os.environ.get("CAMPAIGNFORGE_LOGO") or settings.campaignforge_logo
-        return StudioDeps(client=client, grounder=grounder, memory=memory,
+        log = SearchLog()
+        return StudioDeps(client=client, grounder=grounder, memory=memory, search_log=log,
                           image_provider=image_provider(images, settings),
-                          searcher=searcher_from_settings(settings), logo_path=resolve_logo(logo))
+                          searcher=searcher_from_settings(settings, log=log), logo_path=resolve_logo(logo))
     return build
 
 

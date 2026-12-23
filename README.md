@@ -100,6 +100,16 @@ python -m campaignforge.studio run --output-dir outputs\demo "Launch a 2-week le
 python -m campaignforge.review --output-dir outputs\demo
 ```
 
+**Change a finished run.** Only what you name is rewritten; the critic scores it again and `kit.zip` is
+rebuilt. Name the run by its folder, which also works for runs started from the API or a UI:
+
+```cmd
+python -m campaignforge.studio revise --output-dir outputs\demo "Make the LinkedIn tone more executive"
+```
+
+Later changes remember earlier ones (`session.json` in that folder). Hashtags and cited facts are kept
+unless you ask to remove them. If you gave the run a `--session NAME`, `--session NAME` works too.
+
 Add `--images flux` for FLUX banners or `--no-research` to skip the web. The Week 1 pipeline is
 `python -m campaignforge.run_campaign "..."`.
 
