@@ -5,6 +5,7 @@ only, and no hashtags. Offline: fake model, fake search.
 """
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import pytest
@@ -13,6 +14,7 @@ from campaignforge import orchestrator
 from campaignforge.llm.tool_client import ToolLLMClient
 from campaignforge.orchestrator import NO_RESULTS, research
 from campaignforge.schemas.blueprint import CampaignBlueprint
+from campaignforge.studio.findings import HEADER
 from tests.rag_fakes import FakeGemini
 from tests.test_orchestrator import BLUEPRINT
 from tests.test_research_sections import REQUEST, FakeCritic, Recording, brand, search, studio_run, turn  # noqa: F401
@@ -111,16 +113,20 @@ def test_searches_and_model_turns_stay_within_their_caps(platforms, limit):
     assert stuck.calls == limit + 2 <= 8
 
 
-def test_web_hashtags_never_reach_the_copy_writer(tmp_path, brand, monkeypatch):  # noqa: F811
+def test_web_hashtags_reach_the_writer_only_as_labelled_findings(tmp_path, brand, monkeypatch):  # noqa: F811
     monkeypatch.setattr(orchestrator, "RESEARCH_FALLBACK_PAUSE_S", 0.0)
     import campaignforge.tools.search as search_mod
     monkeypatch.setitem(search_mod.build_search_tool.__kwdefaults__, "min_interval_s", 0.0)
     writer = FakeGemini(turns=[turn("", *SEARCHES), turn(ANSWER)])
-    critic = FakeCritic(policy=lambda platform, call: 6 if call == 1 else 10)      # a rewrite AFTER research
+    critic = FakeCritic(policy=lambda platform, call: 6 if call == 1 else 10)      # and a revision round
     state, _ = studio_run(tmp_path, brand, writer, web, critic=critic, max_rounds=1)
     assert state.revision_round == 1 and "#OpsLeaders" in state.research_notes
-    prompts = " ".join(writer.writer_prompts).casefold()
-    assert "opsleaders" not in prompts and "carousels keep people" not in prompts
+    for prompt in writer.writer_prompts:
+        payload = json.loads(prompt.split("\n\nYour previous")[0])
+        findings = [c for c in payload.pop("conversation_context") if c.startswith(HEADER)]
+        assert len(findings) == 1 and "https://" not in findings[0]
+        assert "opsleaders" not in json.dumps(payload).casefold()       # nowhere else in the request
+    assert "#OpsLeaders" in writer.writer_prompts[0]
     assert all("#OpsLeaders" not in b.primary_text for b in state.blueprint.creative_briefs)
 
 

@@ -49,6 +49,7 @@ flowchart TD
     end
 
     RAG[("Brand RAG<br/>BM25 + FAISS, fused with RRF")] --> WRI
+    RAG -- "category, product-name filter" --> RES
     MEM[("Brand memory<br/>SQLite")] --> WRI
     MEM --> QA
     RES --> SEARCH["Search tool<br/>Tavily, then DuckDuckGo"]
@@ -58,8 +59,8 @@ flowchart TD
 ```
 
 The Creative Director is plain code (`decide()` in `campaignforge/studio/graph.py`): it picks the next
-worker from typed shared state. The writer runs before the researcher, so web text cannot reach the ad
-copy. The critic combines hard checks in code with one LLM rubric call. An asset under 8/10 goes back to
+worker from typed shared state. The researcher runs once, before the writer (see "How research shapes the
+copy" in section 4). The critic combines hard checks in code with one LLM rubric call. An asset under 8/10 goes back to
 the writer; one that still fails after the last round is marked for human review and is not queued.
 
 | Part | Modules | Rule |
@@ -132,6 +133,15 @@ points and one trends search per platform: 5 basic searches (5 credits) for thre
 finds nothing is retried once, with at most 3 retries per run, so the most is 8. The run prints the number of
 Tavily requests sent, and `copy_deck.md` lists each search. On 2026-12-23/24, four logged runs sent 20 Tavily
 requests and Tavily's usage rose by 20 (79 to 99); its usage figure updates several minutes late.
+
+**How research shapes the copy.** In the studio, the writer gets a few short research lines as background:
+audience pain points, platform trends and hashtags. Code (`studio/findings.py`) picks them and leaves out the
+Competitors section, links, statistics, company names, text that reads like an instruction, anything about our own
+product, topics and words that brand memory bans, and requested features no brand document supports. The lines are
+labelled as untrusted and are never a source of product facts: every product claim still needs a brand citation.
+`critique_report.json` lists the exact lines behind each piece of copy (`research_findings_given`). What was left
+out is listed in `grounding_report.json` and counted in `copy_deck.md`. With `--no-research`, or when the
+search fails, the writer gets no research text. The Week 1 pipeline still researches after writing.
 
 **Reading `schedule.csv`.** The file has a row for every platform and day. Its `post` column is the planned
 posting cadence; `queue_status` says what the publish queue really holds (at most 3 posts per platform, unless
@@ -278,6 +288,11 @@ Click and lead figures are estimates, not results.
   names the company and the category, not that the source is right.
 - **A research section can be empty.** A bullet is kept only if a search result supports it. When none does,
   the section says "No reliable results found." and the run warns why.
+- **Company names in research are found by rules.** Code drops every name from the Competitors section, plus words
+  that look like a company name (a capital inside a sentence, an inner capital, a web address). A company that is in
+  lower case, or only in a hashtag, or that opens a sentence can reach the writer if it was not among the
+  competitors. Some harmless lines are dropped too.
+- **The effect of research on copy quality is not measured.** The benchmarks ran before this change.
 - **Copy can still come out short.** The lengths are targets for the writer, not guarantees, and the claim
   checks remove lines. Below 45 spoken words (YouTube) or 80 words (LinkedIn) the writer gets one extra
   attempt per platform, used only if it is longer and no worse. It is skipped when a revise asks for shorter
@@ -293,7 +308,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**2255 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
+**2358 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

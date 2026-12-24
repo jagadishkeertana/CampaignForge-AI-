@@ -130,4 +130,5 @@ the run says so.
 * The rules are strict: fair sentences are sometimes withheld. Check "Excluded" in the deck.
 * Colour, emoji, hashtag, hook and CTA rules are enforced; other style guidance only influences
   the writer.
-* Research notes are web text, marked unverified, and are not part of the campaign copy.
+* Research notes are web text, marked unverified, and never a source of product facts. The studio writer sees
+  only short filtered findings from them (`campaignforge/studio/findings.py`).

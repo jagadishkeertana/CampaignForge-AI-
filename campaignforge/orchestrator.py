@@ -293,6 +293,7 @@ def research(
     product: ProductCategory | None = None, today: date | None = None,
     sleep: Callable[[float], None] = _sleep, trace: Callable[[str], None] | None = None,
     warn: Callable[[str], None] | None = None, explain: Callable[[str, str], None] | None = None,
+    companies: list[str] | None = None,
 ) -> str:
     """Web research through the tool loop. Never fatal: returns a note on failure.
 
@@ -310,7 +311,8 @@ def research(
     With a verified category, a Competitors bullet is kept only if the search result it cites
     says the category's key phrase and names the bullet's company (competitor_source_ok).
     `warn` receives NO_RESULTS_WARNING for each section whose searches all came back empty.
-    `explain(topic, reason)` receives one reason for EVERY empty section (GAP_* texts)."""
+    `explain(topic, reason)` receives one reason for EVERY empty section (GAP_* texts).
+    `companies` receives every company in the Competitors answer, also those left out of the notes."""
     seen_urls: set[str] = set()
     links: dict[str, str] = {}   # short link -> real URL: search links can be 300+ characters of
     short: dict[str, str] = {}   # redirect token, and one miscopied character would lose the bullet
@@ -403,6 +405,8 @@ def research(
         return f"Research unavailable ({type(exc).__name__}); continuing without it."
     if not result.completed:
         return "Research stopped at its step limit; continuing without it."
+    if companies is not None:
+        companies += competitor_names(result.text)
     accept = None
     if product is not None:
         phrase = category_phrase(product)
@@ -536,6 +540,19 @@ def company_names(bullet: str) -> list[str]:
         else:
             groups.append([token, start, end])
     return list(dict.fromkeys(g[0] for g in groups))
+
+
+def competitor_names(text: str) -> list[str]:
+    """Every company named in the Competitors section of a research answer or of the notes."""
+    names: list[str] = []
+    inside = False
+    for line in text.splitlines():
+        topic = _research_topic(line)
+        if topic is not None:
+            inside = topic == RESEARCH_TOPICS[0]
+        elif inside:
+            names += company_names(_BULLET.sub("", line))
+    return list(dict.fromkeys(names))
 
 
 def _in_source(name: str, source_text: str) -> bool:
@@ -929,13 +946,15 @@ GAP_FILTERED = "its notes named our own product and were removed (web text is ne
 
 def stage_research(client: ToolLLMClient, blueprint: CampaignBlueprint, request: str,
                    searcher: Searcher, do_research: bool, grounding: Grounding | None,
-                   gaps: dict[str, str] | None = None) -> tuple[str, list[str]]:
+                   gaps: dict[str, str] | None = None, companies: list[str] | None = None,
+                   ) -> tuple[str, list[str]]:
     """2. Research (optional, never fatal). Returns (notes, warnings). `gaps`, when given, is
-    filled with topic -> why its section is empty, for every empty section (GAP_* texts)."""
+    filled with topic -> why its section is empty, for every empty section (GAP_* texts), and
+    `companies` with the names in the Competitors answer (see research())."""
     warnings: list[str] = []
     found: dict[str, str] = {}
     notes = (research(client, blueprint, request, searcher, product=grounding_category(grounding),
-                      warn=warnings.append, explain=found.__setitem__)
+                      warn=warnings.append, explain=found.__setitem__, companies=companies)
              if do_research else "")
     failed = notes.startswith(("Research unavailable", "Research stopped"))
     if failed:

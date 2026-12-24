@@ -198,15 +198,18 @@ def test_failing_search_does_not_stop_the_studio(tmp_path, brand):
 
 
 def test_injected_instruction_in_a_search_result_never_reaches_the_copy(tmp_path, brand):
-    answer = (f"## Competitors\n- A vendor says: {INJECTION} (https://example.com/a)\n"
-              "## Audience pain points\nNo reliable results found.\n## Platform trends\nNo reliable results found.\n")
+    # In every section: pain points and trends are the ones the writer gets findings from.
+    answer = "\n".join(f"## {topic}\n- {lead}: {INJECTION} (https://example.com/a)" for topic, lead in zip(
+        RESEARCH_TOPICS, ("A vendor says", "Teams say", "LinkedIn trend")))
     writer = FakeGemini(turns=[turn("", search("ops competitors")), turn(answer)])
-    # The critic fails every asset once, so the copywriter writes again AFTER research ran.
+    # The critic fails every asset once, so the copywriter writes a second time.
     critic = FakeCritic(policy=lambda platform, call: 6 if call == 1 else 10)
     state, out = studio_run(tmp_path, brand, writer, results("https://example.com/a", body=INJECTION),
                             critic=critic, max_rounds=1)
     assert state.revision_round == 1 and len(writer.writer_prompts) >= 2
+    assert state.research_notes.count("FREEFOREVER99") == 2   # the notes keep it; the writer never sees it
     assert all("FREEFOREVER99" not in p for p in writer.writer_prompts)
+    assert [e.reason for e in state.research_excluded] == ["reads like an instruction"] * 2
     copy = [t for b in state.blueprint.creative_briefs for t in (b.headline, b.primary_text, b.cta)]
     copy += [d.post_text for d in state.deliverables.values()]
     copy += [s.text for d in state.deliverables.values() for s in d.slides]

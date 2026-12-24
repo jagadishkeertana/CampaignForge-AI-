@@ -1,6 +1,6 @@
 """Pillar 5: Plan -> Create -> Critique -> Revise, as a LangGraph supervisor graph.
 
-    START -> director --(route)--> copywriter | researcher | designer | strategist_qa | assemble
+    START -> director --(route)--> researcher | copywriter | designer | strategist_qa | assemble
                 ^                        |            |           |             |
                 +------------------------+------------+-----------+-------------+ (every worker reports back)
     director --(done / nothing left)--> END
@@ -8,12 +8,14 @@
 * director (Campaign Planner / Creative Director): makes the blueprint and the plan on its first
   call, then picks the next node with decide(state), a pure function (unit-testable without
   LangGraph). After QA it starts a revision round for the platforms that scored below pass_score.
-* copywriter (Asset & Copy Generator): BrandGrounder.ground() = cited, checked copy. Revision
+* researcher: orchestrator.stage_research (never fatal; product mentions are filtered). It runs
+  first and once. studio/findings.py picks the short lines the writer may read from its notes.
+* copywriter (Asset & Copy Generator): BrandGrounder.ground() = cited, checked copy, with those
+  findings as untrusted background, never as a source of product facts. Revision
   rounds rewrite ONLY the weak platforms, with the critic's fixes as writer context (the same
   single-platform path revise.py uses). Formats: studio/formats.py. A YouTube script or
   LinkedIn post that the checks left too short is asked for once more (studio/lengthen.py; one
   writer call per platform per run).
-* researcher: orchestrator.stage_research (never fatal; product mentions are filtered).
 * designer: banner tool at PLATFORM_SPECS sizes, brand colours (accent badge, primary fade);
   only weak platforms on revision.
 * strategist_qa (Creative & Brand Critic): budget allocator -> schedule.csv once, deliverables,
@@ -21,8 +23,10 @@
 * assemble: queues ONLY passing assets (approval still required), flags the rest
   "Needs human review", writes copy_deck.md, critique_report.json and kit.zip.
 
-Order note: copy runs before research, as in Week 1, so research notes can be filtered with the
-retrieved product names (web text must not smuggle product claims into the deck).
+Order note: research runs before copy, so it can shape the copy (Week 1 still runs it after). The
+researcher retrieves the brand facts itself (BrandGrounder.retrieve: no writer call) for the product
+category and the product-name filter. If that fails there is no research, because nothing could be
+filtered. Every request that held findings is recorded in critique_report.json.
 
 Failure handling: a node never raises into the graph. It records the error and a failed event;
 the director retries it, the third attempt runs degraded (copywriter -> strict copy mode,
@@ -33,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -57,12 +62,13 @@ from campaignforge.rag.topics import feature_terms
 from campaignforge.revise import _sub_blueprint
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, Platform
 from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
+from campaignforge.studio.findings import Screen, findings_block, findings_in, parse_findings, screen_findings
 from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
                                           render_deliverable)
 from campaignforge.studio.lengthen import TARGETS, extend_copy, needs_longer_copy
 from campaignforge.studio.schedule import days_of_posts, render_schedule_section, write_queue_status
-from campaignforge.studio.state import (CampaignState, GroundingSnapshot, NodeEvent, NodeName, PlanStep,
-                                        RunConfig)
+from campaignforge.studio.state import (CampaignState, ExcludedLine, FindingsGiven, GroundingSnapshot, NodeEvent,
+                                        NodeName, PlanStep, ResearchFinding, RunConfig)
 from campaignforge.tools.banner import (DEFAULT_BRAND_COLOR, ImageProvider,
                                        PlaceholderImageProvider, logo_or_warning)
 from campaignforge.tools.publisher import PublishQueue, default_queue, utc_now
@@ -195,14 +201,14 @@ def decide(state: CampaignState) -> tuple[NodeName | None, dict[str, Any]]:
     if state.blueprint is None:
         return (NodeName.DIRECTOR if _failed(state, NodeName.DIRECTOR) < MAX_ATTEMPTS else None), {}
     r, updates = state.revision_round, {}
+    if not state.research_done:                       # before the copy, which reads its findings
+        if _failed(state, NodeName.RESEARCHER) < MAX_ATTEMPTS:
+            return NodeName.RESEARCHER, updates
+        updates["research_done"] = True               # degrade: no research
     if state.copy_round < r:
         if _failed(state, NodeName.COPYWRITER) >= MAX_ATTEMPTS:
             return NodeName.ASSEMBLE, updates          # partial kit; nothing unverified is queued
         return NodeName.COPYWRITER, updates
-    if not state.research_done:
-        if _failed(state, NodeName.RESEARCHER) < MAX_ATTEMPTS:
-            return NodeName.RESEARCHER, updates
-        updates["research_done"] = True               # degrade: no research
     if state.design_round < r:
         if _failed(state, NodeName.DESIGNER) < MAX_ATTEMPTS:
             return NodeName.DESIGNER, updates
@@ -230,12 +236,12 @@ def make_plan(blueprint: CampaignBlueprint, config: RunConfig) -> list[PlanStep]
                Platform.YOUTUBE: "YouTube thumbnail"}
     size = lambda p: f"{PLATFORM_SPECS[p][1]}x{PLATFORM_SPECS[p][2]}"  # noqa: E731
     return [
-        PlanStep(step="Copywriting", agent=NodeName.COPYWRITER,
-                 detail="; ".join(formats[p] for p in names)
-                 + f". Every product sentence cites a brand document ({config.copy_mode} mode)."),
         PlanStep(step="Research", agent=NodeName.RESEARCHER,
                  detail=(f"Web trends for {blueprint.target_audience.persona}, with source URLs."
                          if config.do_research else "Skipped for this run.")),
+        PlanStep(step="Copywriting", agent=NodeName.COPYWRITER,
+                 detail="; ".join(formats[p] for p in names)
+                 + f". Every product sentence cites a brand document ({config.copy_mode} mode)."),
         PlanStep(step="Visual assets", agent=NodeName.DESIGNER,
                  detail="; ".join(f"{visuals[p]} {size(p)}" for p in names) + ", in the brand accent colour."),
         PlanStep(step="Media-buying schedule", agent=NodeName.STRATEGIST_QA,
@@ -270,6 +276,11 @@ class StudioDeps:
     tz: tzinfo | None = None
 
 
+def writer_answered(grounding: Grounding) -> bool:
+    """False when ground() used template copy because the writer request failed."""
+    return not any(w.startswith("Copy writer unavailable") for w in grounding.warnings)
+
+
 @contextmanager
 def studio_writer(grounder: BrandGrounder, copy_mode: str, unsupported: dict[str, list[str]],
                   kept_ctas: tuple[str, ...] = ()) -> Iterator[None]:
@@ -296,10 +307,11 @@ class Studio:
     only serialisable data."""
     deps: StudioDeps
     output_dir: Path
-    _grounding: Grounding | None = None
     _checkers: dict[Platform, Any] = field(default_factory=dict)
     _extended: set[Platform] = field(default_factory=set)   # their one extra writer call was made
     keep_short: frozenset[Platform] = frozenset()   # the person asked for shorter copy: never extended
+    round: int = 0                                  # of the copy being written, for `_given`
+    _given: list[FindingsGiven] = field(default_factory=list)   # not yet in the state: take_given()
 
     def __post_init__(self) -> None:
         d = self.deps
@@ -369,6 +381,38 @@ class Studio:
         except MemoryError_ as exc:
             return [], [f"Brand memory unavailable to the critic ({exc})."]
 
+    # ----- research findings for the writer (studio/findings.py) -----
+    def findings_for(self, state: CampaignState) -> tuple[list[ResearchFinding], list[ExcludedLine]]:
+        """(findings the writer may read now, everything left out so far). The researcher's findings
+        are screened again: brand memory may have changed since, and the critic may have found more
+        capabilities that no brand document supports."""
+        if not state.research_findings:
+            return [], list(state.research_excluded)
+        rules, _ = self._rules()
+        topics = dict(state.grounding.banned_topics) if state.grounding is not None else {}
+        for rule in rules:
+            if rule.key == "banned_topic":
+                topics.setdefault(str(rule.value), [])
+        kept, dropped = screen_findings(state.research_findings, Screen(
+            banned_words={str(r.value) for r in rules if r.key == "banned_word"}, banned_topics=topics,
+            unsupported=self._unsupported_words(state)))
+        return kept, [*state.research_excluded, *(d for d in dropped if d not in state.research_excluded)]
+
+    def _unsupported_words(self, state: CampaignState) -> list[str]:
+        words = [w for terms in self.unsupported_features(state).values() for w in terms]
+        return list(dict.fromkeys([*words, *state.missing_features]))
+
+    def record_given(self, call: str, platforms: Collection[Platform], context: list[str], *, used: bool) -> None:
+        """Note the findings that a writer request really held, read back from its context."""
+        lines = findings_in(context)
+        if lines:
+            self._given.append(FindingsGiven(round=self.round, call=call, platforms=list(platforms),
+                                             findings=lines, answer_used=used))
+
+    def take_given(self) -> list[FindingsGiven]:
+        given, self._given = self._given, []
+        return given
+
     # ----- nodes -----
     def director(self, state: CampaignState) -> dict[str, Any]:
         cfg, updates, events = state.config, {}, []
@@ -402,12 +446,14 @@ class Studio:
         return updates
 
     @staticmethod
-    def writer_context(state: CampaignState, targets: list[Platform], *, rewrite: bool) -> list[str]:
+    def writer_context(state: CampaignState, targets: list[Platform], *, rewrite: bool,
+                       findings: Collection[ResearchFinding] = ()) -> list[str]:
         """What the writer is told besides the brief. `rewrite`: only `targets` are rewritten, so
-        the headlines and calls to action the other platforms keep are listed too."""
+        the headlines and calls to action the other platforms keep are listed too. `findings`: the
+        screened web findings (findings_for); without any, nothing is said about research."""
         blueprint = state.blueprint
         assert blueprint is not None
-        context = [COPY_GUIDANCE, *(FORMAT_GUIDANCE[p] for p in targets)]
+        context = [COPY_GUIDANCE, *(FORMAT_GUIDANCE[p] for p in targets), *findings_block(list(findings), targets)]
         language = request_language(state.config.request)
         if language:   # the claim checks read English only (preflight.language_notice)
             context.append(f"The request is in {language}. Write every line in English; "
@@ -444,9 +490,11 @@ class Studio:
                 continue
             self._extended.add(platform)
             others = [b for b in [*kept, *blueprint.creative_briefs] if b.platform != platform]
+            told = context(platform) if callable(context) else context
+            before = blueprint
             blueprint, grounding = extend_copy(
-                platform, self.deps.grounder, self.deps.client, blueprint, grounding, others, request,
-                context(platform) if callable(context) else context)
+                platform, self.deps.grounder, self.deps.client, blueprint, grounding, others, request, told)
+            self.record_given("longer", [platform], told, used=blueprint is not before)   # same object: not kept
         return blueprint, grounding
 
     def copywriter(self, state: CampaignState, attempt: int) -> dict[str, Any]:
@@ -459,20 +507,22 @@ class Studio:
             note = ("No brand grounding: the copy is the unverified blueprint draft." if r == 0 else
                     "No brand grounding: weak copy cannot be rewritten safely; kept as it was.")
             return {"copy_round": r, "warnings": [note], "_status": "skipped", "_message": note}
-        context = self.writer_context(state, targets, rewrite=r > 0)
+        self.round, self._given = r, []       # a failed try's requests are not recorded
+        findings, left_out = self.findings_for(state)
+        context = self.writer_context(state, targets, rewrite=r > 0, findings=findings)
         kept_ctas = tuple(b.cta for b in blueprint.creative_briefs
                           if b.platform not in targets and b.cta.strip())
         mode = "strict" if attempt >= MAX_ATTEMPTS - 1 else cfg.copy_mode
         with studio_writer(grounder, mode, self.unsupported_features(state), kept_ctas):
             source = blueprint if r == 0 else _sub_blueprint(blueprint, [p.value for p in targets])
             revised, grounding = grounder.ground(self.deps.client, source, cfg.request, context)
+            self.record_given("rewrite" if r else "draft", targets, context, used=writer_answered(grounding))
             revised, grounding = self.longer_copy(
                 revised, grounding, [b for b in blueprint.creative_briefs if b.platform not in targets], cfg.request,
-                lambda p: self.writer_context(state, [p], rewrite=False))
+                lambda p: self.writer_context(state, [p], rewrite=False, findings=findings))
         snapshot = GroundingSnapshot.from_grounding(grounding)
         if r == 0:
             new_blueprint, merged = revised, snapshot
-            self._grounding = grounding
         else:
             fresh = {b.platform: b for b in revised.creative_briefs}
             for p in targets:  # the critic's better background prompt, when it gave one
@@ -490,6 +540,7 @@ class Studio:
                 self._checkers.pop(p, None)
         prefix = f"round {r}: " if r else ""
         return {"blueprint": new_blueprint, "grounding": merged, "copy_round": r,
+                "research_findings": findings, "research_excluded": left_out, "findings_given": self.take_given(),
                 "warnings": [prefix + w for w in grounding.warnings]
                 + ([f"{prefix}copy written in strict mode after {attempt} failed attempt(s)"]
                    if mode != cfg.copy_mode else []),
@@ -505,8 +556,23 @@ class Studio:
         if not cfg.do_research:
             return {"research_done": True, "_status": "skipped", "_message": "research off"}
         gaps: dict[str, str] = {}
-        notes, warnings = stage_research(self.deps.client, state.blueprint, cfg.request,
-                                         self.deps.searcher, True, self._grounding, gaps=gaps)
+        companies: list[str] = []
+        blueprint, grounding = state.blueprint, None
+        assert blueprint is not None
+        unsupported = self.unsupported_features(state)
+        if self.deps.grounder is not None:
+            try:
+                blueprint, grounding = self._retrieved(blueprint, cfg, unsupported)
+            except Exception as exc:  # noqa: BLE001 - whatever the cause, unfiltered web text goes nowhere
+                notes = (f"Research unavailable ({type(exc).__name__}: the brand facts that filter web text could "
+                         "not be read); continuing without it.")
+                return {"research_notes": notes, "research_done": True, "warnings": [notes],
+                        "research_gaps": dict.fromkeys(RESEARCH_TOPICS, notes.rstrip(".")), **self._searches(),
+                        "_status": "skipped", "_message": notes}
+        # Only what filter_notes records from here on: ground() lists retrieve()'s own exclusions again.
+        known = len(grounding.excluded) if grounding is not None else 0
+        notes, warnings = stage_research(self.deps.client, blueprint, cfg.request,
+                                         self.deps.searcher, True, grounding, gaps=gaps, companies=companies)
         # Phase B fix 3: every empty section gets a visible reason; a warning is added unless one
         # already names the topic (no results) or the competitors that were left out.
         for topic, reason in gaps.items():
@@ -514,8 +580,38 @@ class Studio:
                        or w.startswith(("Research unavailable", "Research stopped")) for w in warnings)
             if not said:
                 warnings.append(GAP_WARNING.format(topic=topic, reason=reason))
+        findings: list[ResearchFinding] = []
+        left_out: list[ExcludedLine] = []
+        # Without product names (no grounder, or an index without any) nothing was filtered, so the
+        # writer gets nothing.
+        if grounding is not None and grounding.blocked:
+            left_out = [ExcludedLine(where=e.where, text=e.text, reason=e.reason) for e in grounding.excluded[known:]]
+            findings, dropped = screen_findings(parse_findings(notes), Screen(
+                companies=companies, product_names=grounding.blocked, banned_words=grounding.rules.banned_words,
+                banned_topics=grounding.banned_topics, unsupported=self._unsupported_words(state)))
+            left_out += dropped
+        elif grounding is not None and parse_findings(notes):
+            warnings.append("Research findings were not given to the writer: the brand documents name no product "
+                            "to filter web text by.")
         return {"research_notes": notes, "research_done": True, "warnings": warnings,
-                "research_gaps": gaps, **self._searches(), "_message": f"{len(notes.splitlines())} lines of notes"}
+                "research_gaps": gaps, "research_findings": findings, "research_excluded": left_out,
+                **self._searches(),
+                "_message": f"{len(notes.splitlines())} lines of notes; {_plural(len(findings), 'finding')} for the writer"}
+
+    def _retrieved(self, blueprint: CampaignBlueprint, cfg: RunConfig, unsupported: dict[str, list[str]],
+                   ) -> tuple[CampaignBlueprint, Grounding]:
+        """The brand facts and rules, without a writer call, and the blueprint with the audience
+        fields checked as ground() checks them: they go into the research prompt and web queries."""
+        grounder = self.deps.grounder
+        assert grounder is not None
+        with studio_writer(grounder, cfg.copy_mode, unsupported):
+            grounding = grounder.retrieve(blueprint, cfg.request)
+            unread = next((w for w in grounding.warnings if w.startswith("Brand documents unavailable")), None)
+            if unread is not None:      # retrieve() reports an unreadable index, it does not raise
+                raise RagError(unread)
+            data = blueprint.model_dump(mode="json")
+            grounder._clean_metadata(data, grounding, grounder._checker(grounding) if cfg.copy_mode == "cited" else None)
+        return CampaignBlueprint.model_validate(data), grounding
 
     def designer(self, state: CampaignState, attempt: int) -> dict[str, Any]:
         r, blueprint = state.revision_round, state.blueprint
@@ -665,6 +761,9 @@ class Studio:
         all_warnings = list(dict.fromkeys(state.warnings + warnings))
         if verified and state.budget is not None:
             grounding = state.grounding.to_grounding() if state.grounding is not None else None
+            if grounding is not None:         # the web text left out, for grounding_report.json
+                for e in state.research_excluded:
+                    grounding.exclude(e.where, e.text, e.reason)
             deck = stage_deck(out, blueprint, state.budget, banners, posts, state.research_notes,
                               [w for w in all_warnings if w not in notices], generated, grounding,
                               render_assets(state))
@@ -674,12 +773,14 @@ class Studio:
             text = (f"# Partial campaign kit\n\nGenerated {generated}. The run stopped before the copy "
                     "or schedule was finished, so nothing was queued and no draft copy is shown.\n")
         text = with_notices(text, notices) + "\n" + schedule + render_searches(state.searches) \
-            + render_studio_section(state, needs, held)
+            + render_left_out(state.research_excluded) + render_studio_section(state, needs, held)
         _write_atomic(deck, text)
         report = {"rounds": state.revision_round, "pass_score": state.config.pass_score,
                   "needs_review": [p.value for p in needs],
                   "critiques": {p.value: c.model_dump(mode="json") for p, c in state.critiques.items()},
                   "history": [c.model_dump(mode="json") for c in state.critique_history],
+                  # Which web findings each writer request held, word for word (studio/findings.py).
+                  "research_findings_given": [g.model_dump(mode="json") for g in state.findings_given],
                   "errors": state.errors}
         _write_atomic(out / "critique_report.json", json.dumps(report, indent=2, ensure_ascii=False))
         kit = write_kit(out, state.banners, deck, state.schedule_csv)
@@ -782,6 +883,19 @@ def render_searches(searches: list[SearchRecord] | None) -> str:
     for i, r in enumerate(searches, 1):
         fell_back = ("yes" if r.fell_back else "no") + (f" ({cell(r.error)})" if r.error else "")
         lines.append(f"| {i} | {r.provider} | {cell(r.query)} | {r.results} | {fell_back} |")
+    return "\n".join(lines) + "\n\n"
+
+
+def render_left_out(excluded: list[ExcludedLine]) -> str:
+    """The deck's count of web text left out, by reason; "" when there is none. The deck goes into
+    kit.zip, which never quotes rejected text, so it points to the report that does."""
+    if not excluded:
+        return ""
+    counts = Counter((e.where, e.reason.split(":", 1)[0]) for e in excluded)
+    lines = ["## Web text left out", "Not used for the copy. The texts are listed under excluded_unverified in "
+             "grounding_report.json in the run folder.", ""]
+    lines += [f"- {n} from the {where}: {reason}" if where == "research notes" else f"- {_plural(n, where)}: {reason}"
+              for (where, reason), n in counts.items()]
     return "\n".join(lines) + "\n\n"
 
 

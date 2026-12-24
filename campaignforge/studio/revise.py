@@ -35,7 +35,7 @@ from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.revise import ReviseResult, _same_file, revise_campaign
 from campaignforge.schemas.blueprint import CampaignBlueprint, Platform
 from campaignforge.studio.graph import (NEEDS_REVIEW, Studio, StudioDeps, not_queued_warning, review_split,
-                                        save_state, studio_writer)
+                                        save_state, studio_writer, writer_answered)
 from campaignforge.studio.state import CampaignState, GroundingSnapshot, NodeName
 from campaignforge.tools import publisher
 from campaignforge.tools.publisher import PublishQueue
@@ -175,14 +175,20 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
     old = _files_here(load_run(output_dir), output_dir)
     studio = Studio(deps, output_dir)
     before = studio._usage()
+    studio.round = old.revision_round
+    findings, left_out = old.research_findings, old.research_excluded
+    told: list[str] = []
 
     def guidance(platforms: list[str]) -> list[str]:
         """Called when copy is rewritten, before the writer reads the session's decisions."""
+        nonlocal findings, left_out
+        findings, left_out = studio.findings_for(old)   # now: a rule in this request is already saved
         length = length_request(instruction)
         _remember_length(conversation, platforms, length)
         short = [p for p in platforms if _SHORT_DECISION.format(p) in conversation.state.decisions]
         studio.keep_short = frozenset(Platform(p) for p in (platforms if length in ("shorter", "less") else short))
-        return [*studio.writer_context(old, [Platform(p) for p in platforms], rewrite=True),
+        told[:] = studio.writer_context(old, [Platform(p) for p in platforms], rewrite=True, findings=findings)
+        return [*told,
                 *([f"The user asked for shorter {', '.join(short)} copy: that comes before the number of lines "
                    "and words in the format."] if short else [])]
 
@@ -199,6 +205,12 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
     if not changed:
         return StudioRevision(old, result)
     names = ", ".join(p.value for p in changed)
+    if result.plan.copy and result.grounding is not None:
+        extended = studio.take_given()      # the "longer" requests; the revision itself came first
+        studio.record_given("revise", [Platform(p) for p in result.plan.platforms], told,
+                            used=writer_answered(result.grounding))
+        state = merge_updates(state, {"research_findings": findings, "research_excluded": left_out,
+                                      "findings_given": [*studio.take_given(), *extended]})
     state = merge_updates(state, {"events": [studio._event(
         NodeName.COPYWRITER if result.plan.copy else NodeName.DESIGNER, "done",
         f"{PREFIX}{names}: {instruction}", before)]})

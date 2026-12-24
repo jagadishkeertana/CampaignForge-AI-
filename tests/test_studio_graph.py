@@ -147,8 +147,8 @@ STAGED = dict(blueprint=BP, copy_round=0, research_done=True, design_round=0, qa
 @pytest.mark.parametrize("fields, expected", [
     ({}, D.DIRECTOR),                                                         # plan first
     ({"attempts": {"director:0": MAX_ATTEMPTS}}, None),                       # no blueprint: give up
-    ({"blueprint": BP}, D.COPYWRITER),
-    ({"blueprint": BP, "copy_round": 0}, D.RESEARCHER),
+    ({"blueprint": BP}, D.RESEARCHER),                                        # its findings shape the copy
+    ({"blueprint": BP, "research_done": True}, D.COPYWRITER),
     ({"blueprint": BP, "copy_round": 0, "research_done": True}, D.DESIGNER),
     ({**STAGED, "qa_round": -1}, D.STRATEGIST_QA),
     (STAGED, D.ASSEMBLE),                                                     # all passed
@@ -156,7 +156,7 @@ STAGED = dict(blueprint=BP, copy_round=0, research_done=True, design_round=0, qa
     ({**STAGED, "revise_targets": [LI], "revision_round": 2, "copy_round": 2, "design_round": 2,
       "qa_round": 2}, D.ASSEMBLE),                                            # out of rounds
     ({**STAGED, "done": True}, None),
-    ({"blueprint": BP, "attempts": {"copywriter:0": MAX_ATTEMPTS}}, D.ASSEMBLE),
+    ({"blueprint": BP, "research_done": True, "attempts": {"copywriter:0": MAX_ATTEMPTS}}, D.ASSEMBLE),
     ({**STAGED, "design_round": -1, "qa_round": -1, "attempts": {"designer:0": MAX_ATTEMPTS}},
      D.STRATEGIST_QA),                                                        # degrade past design
     ({**STAGED, "qa_round": -1, "attempts": {"strategist_qa:0": MAX_ATTEMPTS}}, D.ASSEMBLE),
@@ -177,15 +177,15 @@ def test_zero_rounds_never_revises():
 
 
 def test_research_exhausted_is_skipped():
-    node, updates = decide(bare(blueprint=BP, copy_round=0, attempts={"researcher:0": MAX_ATTEMPTS}))
-    assert node == D.DESIGNER and updates == {"research_done": True}
+    node, updates = decide(bare(blueprint=BP, attempts={"researcher:0": MAX_ATTEMPTS}))
+    assert node == D.COPYWRITER and updates == {"research_done": True}
 
 
 def test_plan_lists_every_step_and_format():
     steps = make_plan(BP, RunConfig(request="x", output_dir=Path("o")))
-    assert [s.step for s in steps] == ["Copywriting", "Research", "Visual assets", "Media-buying schedule",
+    assert [s.step for s in steps] == ["Research", "Copywriting", "Visual assets", "Media-buying schedule",
                                        "Critique and revise", "Assemble"]
-    assert "Instagram carousel" in steps[0].detail and "30s ad script" in steps[0].detail
+    assert "Instagram carousel" in steps[1].detail and "30s ad script" in steps[1].detail
     assert "1080x1080" in steps[2].detail and "below 8" in steps[4].detail
 
 
@@ -303,10 +303,11 @@ def test_brand_memory_rule_breach_is_caught_by_the_critic(tmp_path, brand):
         assert "handoffs" not in (brief.headline + brief.primary_text + brief.cta).casefold()
 
 
-def test_research_runs_after_copy_and_is_filtered(tmp_path, brand):
+def test_research_runs_once_before_copy(tmp_path, brand):
     state, *_ = studio(tmp_path, brand, research=True)
     order = [e.node for e in state.events if e.status in ("done", "skipped")]
-    assert order.index(D.COPYWRITER) < order.index(D.RESEARCHER) < order.index(D.DESIGNER)
+    assert order.index(D.RESEARCHER) < order.index(D.COPYWRITER) < order.index(D.DESIGNER)
+    assert order.count(D.RESEARCHER) == 1
 
 
 # ---------- formats ------------------------------------------------------------------------

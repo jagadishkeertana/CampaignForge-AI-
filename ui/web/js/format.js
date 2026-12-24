@@ -1,7 +1,7 @@
 export const AGENTS = [
   ['director', 'Director', 'Plans the campaign'],
-  ['copywriter', 'Copywriter', 'Writes cited copy'],
   ['researcher', 'Researcher', 'Looks at the market'],
+  ['copywriter', 'Copywriter', 'Writes cited copy'],
   ['designer', 'Designer', 'Makes the banners'],
   ['strategist_qa', 'Strategist and QA', 'Sets the budget, scores the assets'],
   ['assemble', 'Assembly', 'Builds the kit'],

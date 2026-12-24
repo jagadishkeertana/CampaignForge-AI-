@@ -120,6 +120,24 @@ class ExcludedLine(BaseModel):
     reason: str
 
 
+class ResearchFinding(BaseModel):
+    """One web finding the copywriter may read (studio/findings.py). `text` is the exact line."""
+    model_config = _STRICT
+    kind: Literal["pain_point", "trend", "hashtags"]
+    platform: Platform | None = None   # None: for every platform
+    text: str
+
+
+class FindingsGiven(BaseModel):
+    """The findings one writer request held, for critique_report.json."""
+    model_config = _STRICT
+    round: int = Field(ge=0)
+    call: Literal["draft", "rewrite", "longer", "revise"]
+    platforms: list[Platform]
+    findings: list[str]
+    answer_used: bool   # False: the writer failed or its longer version was not kept
+
+
 class CitedLineView(BaseModel):
     model_config = _STRICT
     text: str                 # "line [Doc, Page X]"
@@ -240,6 +258,10 @@ class CampaignState(BaseModel):
     research_done: bool = False
     # Topic -> why its research section is empty (orchestrator.GAP_*): shown in the UI.
     research_gaps: dict[str, str] = Field(default_factory=dict)
+    research_findings: list[ResearchFinding] = Field(default_factory=list)   # what the writer may read
+    # Web text left out: lines about our product, and findings the writer may not read (findings.py).
+    research_excluded: list[ExcludedLine] = Field(default_factory=list)
+    findings_given: Annotated[list[FindingsGiven], operator.add] = Field(default_factory=list)
     # Every search request the research step sent; None = not recorded (research off, older runs).
     searches: list[SearchRecord] | None = None
     grounding: GroundingSnapshot | None = None

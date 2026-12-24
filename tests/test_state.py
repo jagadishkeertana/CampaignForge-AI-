@@ -137,7 +137,7 @@ def test_only_logs_are_append_only():
     hints = typing.get_type_hints(CampaignState, include_extras=True)
     reducers = {name for name, hint in hints.items()
                 if operator.add in getattr(hint, "__metadata__", ())}
-    assert reducers == {"errors", "events", "warnings", "critique_history"}
+    assert reducers == {"errors", "events", "warnings", "critique_history", "findings_given"}
 
 
 def test_reducers_append_inside_a_langgraph_run():
