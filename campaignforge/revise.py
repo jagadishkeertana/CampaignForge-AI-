@@ -235,6 +235,7 @@ def revise_campaign(
     new = dict(old)
     previous = _previous_report(output_dir)
     grounding: Grounding | None = None
+    primary_color: str | None = None
     if plan.copy:
         if grounder is None:
             raise CampaignError("copy changes need brand grounding (Pillar 3)")
@@ -289,13 +290,15 @@ def revise_campaign(
         warnings += grounding.warnings
         if grounding.rules.accent_color and brand_color == DEFAULT_BRAND_COLOR:
             brand_color = grounding.rules.accent_color
+        primary_color = grounding.rules.primary_color
 
     if grounding is None and previous:
         grounding = Grounding.from_report(previous)  # copy unchanged: its evidence still holds
     if grounding is None or not plan.copy:
-        # no grounding ran: take the colour from saved memory, else from the last run
-        saved = [r.value for r in (memory.active() if memory else []) if r.key == "accent_color"]
-        colour = saved[-1] if saved else (grounding.rules.accent_color if grounding else None)
+        # no grounding ran: take the colours from saved memory, else from the last run
+        saved = {r.key: r.value for r in (memory.active() if memory else [])}   # the newest wins
+        colour = saved.get("accent_color") or (grounding.rules.accent_color if grounding else None)
+        primary_color = saved.get("primary_color") or (grounding.rules.primary_color if grounding else None)
         if colour and brand_color == DEFAULT_BRAND_COLOR:
             brand_color = colour
 
@@ -315,7 +318,8 @@ def revise_campaign(
         if plan.banner or (brief.headline, brief.cta) != (before.headline, before.cta):
             result = registry.execute(ToolCall(name="generate_banner", args={
                 "platform": platform, "headline": brief.headline, "cta": brief.cta,
-                "visual_prompt": brief.visual_prompt, "brand_color": brand_color}))
+                "visual_prompt": brief.visual_prompt, "brand_color": brand_color,
+                "primary_color": primary_color}))
             if result.ok:
                 drawn[platform] = result.data["path"]
             current = _existing_banner(queue, ref.post_ids, platform, posts_before)

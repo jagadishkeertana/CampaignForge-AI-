@@ -130,3 +130,10 @@ def test_env_example_lists_the_new_settings_with_crlf():
     raw = (Path(__file__).resolve().parents[1] / ".env.example").read_bytes()
     assert b"MAX_RETRIES=4\r\n" in raw and b"LLM_BACKOFF_S=2,5,12,30\r\n" in raw
     assert b"LLM_BACKOFF_JITTER=0.25\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+
+
+def test_git_checks_out_env_example_with_crlf_on_every_system():
+    """Without this rule a fresh Linux clone gets LF and the CRLF tests fail."""
+    from pathlib import Path
+    rules = (Path(__file__).resolve().parents[1] / ".gitattributes").read_text("utf-8").splitlines()
+    assert ".env.example text eol=crlf" in rules

@@ -92,6 +92,7 @@ class RunState:
     brand_rules: list[str] = field(default_factory=list)  # "rule [Doc, Page X]"
     request: str = ""  # the user's request: a split it states is followed (Phase C fix 8)
     split_notes: list[str] = field(default_factory=list)  # split_decision's warnings
+    primary_color: str | None = None  # from the brand rules, like brand_color: never the model's
 
     def count(self, key: str, limit: int) -> None:
         if not self.limits_on:
@@ -168,7 +169,8 @@ def guard_banner(tool: Tool, st: RunState) -> Tool:
             if norm(getattr(args, name)) != norm(getattr(brief, name)):
                 raise ToolError(f"{name} must be exactly: {getattr(brief, name)!r}")
         st.attempted.add(platform)
-        data = tool.handler(args.model_copy(update={"brand_color": st.brand_color}))
+        data = tool.handler(args.model_copy(update={
+            "brand_color": st.brand_color, "primary_color": st.primary_color}))
         st.banners[platform] = data["path"]
         st.sources[platform] = data["background_source"]
         return data
@@ -286,6 +288,7 @@ def run_campaign_agent(
         post_hour, tz, max_posts_per_platform,
         brand_rules=list(grounding.rules.applied) if grounding else [],
         request=request,
+        primary_color=grounding.rules.primary_color if grounding else None,
     )
     registry = build_registry(
         st, do_research=do_research, searcher=searcher, image_provider=image_provider,

@@ -34,8 +34,8 @@ critique(state, llm) -> {platform: AssetCritique}
      accent_color  the banner contains the accent colour (the CTA badge is filled with it)
      banned_word   no banned word or phrase in headline, post text, CTA or description
    brand_rule: rule keys SKIPPED (not machine-checkable here; the LLM rubric sees them)
-     primary_color (the banner overlay does not use it), preferred_cta (a preference, not a
-     ban), tone, note.
+     primary_color (it tints the fade behind the headline when dark enough, blended with the
+     background, so no exact pixel shows it), preferred_cta (a preference, not a ban), tone, note.
 
 2. One structured-output LLM call scores all platforms together (saves free-tier quota):
    brand_tone, platform_fit, visual_text_alignment, cta_strength, audience_relevance, each 0-2.

@@ -98,6 +98,14 @@ notepad .env
 python -m campaignforge.rag.cli ingest
 ```
 
+**See streaming.** This prints one answer from the configured provider token by token, then its time to
+first token, total latency and token counts. Campaign runs do not show tokens as they arrive: their replies
+are JSON that must be checked before anything is shown.
+
+```cmd
+python -m campaignforge.demo_stream "Write a two-sentence LinkedIn post about calmer operations."
+```
+
 **Run from the command line**, then review the queued posts:
 
 ```cmd

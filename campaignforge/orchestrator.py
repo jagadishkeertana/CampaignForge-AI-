@@ -1009,8 +1009,10 @@ def stage_schedule(registry: ToolRegistry, blueprint: CampaignBlueprint, request
 
 
 def stage_banners(registry: ToolRegistry, blueprint: CampaignBlueprint, brand_color: str,
-                  logos: dict[str, bool] | None = None) -> tuple[dict[str, str], list[str]]:
+                  logos: dict[str, bool] | None = None, *, primary_color: str | None = None,
+                  ) -> tuple[dict[str, str], list[str]]:
     """4. Banners: one failure must not stop the others. Returns (platform -> path, warnings).
+    `primary_color` tints the fade behind the headline (tools/banner.fade_color).
     `logos`, when given, is filled with platform -> whether the logo watermark was applied."""
     banners: dict[str, str] = {}
     warnings: list[str] = []
@@ -1025,6 +1027,7 @@ def stage_banners(registry: ToolRegistry, blueprint: CampaignBlueprint, brand_co
                     "cta": brief.cta,
                     "visual_prompt": brief.visual_prompt,
                     "brand_color": brand_color,
+                    "primary_color": primary_color,
                 },
             )
         )
@@ -1114,7 +1117,8 @@ def run_campaign(
     registry = build_registry(output_dir, image_provider, logo_path, queue)
     budget, schedule_csv, posting_days = stage_schedule(registry, blueprint, request)
     warnings += budget.get("split_notes", [])
-    banners, found = stage_banners(registry, blueprint, brand_color)
+    banners, found = stage_banners(registry, blueprint, brand_color, primary_color=(
+        grounding.rules.primary_color if grounding is not None else None))
     warnings += found
     base_day = start_date or (now().astimezone(tz).date() + timedelta(days=1))
     posts, found = stage_queue(registry, blueprint, posting_days, banners, base_day,

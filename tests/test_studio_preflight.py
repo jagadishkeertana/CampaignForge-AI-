@@ -333,11 +333,11 @@ def test_transient_error_is_still_retried(tmp_path, brand):
 def test_non_transient_designer_error_degrades_at_once(tmp_path, brand, monkeypatch):
     real, calls = graph_mod.stage_banners, []
 
-    def broken(registry, bp, color):
+    def broken(registry, bp, color, **kw):
         calls.append(registry)
         if len(calls) == 1:
             raise KeyError("missing size")
-        return real(registry, bp, color)
+        return real(registry, bp, color, **kw)
 
     monkeypatch.setattr(graph_mod, "stage_banners", broken)
     state, *_ = studio(tmp_path, brand, max_rounds=0)

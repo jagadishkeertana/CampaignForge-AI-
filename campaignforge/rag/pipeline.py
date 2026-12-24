@@ -269,6 +269,7 @@ class Grounding:
                      degraded=bool(data.get("keyword_only_retrieval")))
         result.rules.applied = list(data.get("brand_rules_applied", []))
         result.rules.accent_color = data.get("accent_color")
+        result.rules.primary_color = data.get("primary_color")   # absent in older reports
         descriptions = data.get("descriptions_by_platform", {})
         cited = data.get("cited_lines_by_platform", {})
         for platform, claims in data.get("claims_by_platform", {}).items():
@@ -293,6 +294,7 @@ class Grounding:
             "descriptions_by_platform": {k: v.description for k, v in self.platforms.items()},
             "brand_rules_applied": self.rules.applied,
             "accent_color": self.rules.accent_color,
+            "primary_color": self.rules.primary_color,
             "sources": self.sources,
             "excluded_unverified": [asdict(e) for e in self.excluded],
             "warnings": self.warnings,

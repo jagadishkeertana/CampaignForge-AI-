@@ -181,6 +181,32 @@ def contrast_text(color: str) -> tuple[int, int, int]:
     return (0, 0, 0) if 0.299 * r + 0.587 * g + 0.114 * b > 150 else (255, 255, 255)
 
 
+# The fade behind the headline may take the brand's primary colour only when white text on that
+# colour has at least this WCAG contrast. The fade is 82% opaque at its strongest, so 7:1 on the
+# plain colour still leaves about 4.5:1 there over a pure white photo.
+FADE_MIN_CONTRAST = 7.0
+FADE_BLACK = (0, 0, 0)
+
+
+def white_contrast(rgb: tuple[float, float, float]) -> float:
+    """WCAG contrast ratio of white text on this colour (1 to 21)."""
+    def linear(value: float) -> float:
+        c = value / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(v) for v in rgb)
+    return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05)
+
+
+def fade_color(primary: str | None, accent: str) -> tuple[int, int, int]:
+    """The colour of the fade behind the headline: the primary brand colour, or black when it is
+    missing, the same as the accent (the CTA badge would vanish into it) or too light."""
+    if primary is None or primary.upper() == accent.upper():
+        return FADE_BLACK
+    rgb = hex_to_rgb(primary)
+    return rgb if white_contrast(rgb) >= FADE_MIN_CONTRAST else FADE_BLACK
+
+
 def line_height(draw: ImageDraw.ImageDraw, font) -> int:
     box = draw.textbbox((0, 0), "Ag", font=font)
     return round((box[3] - box[1]) * 1.3)
@@ -263,6 +289,10 @@ class BannerArgs(ToolArgs):
         default=DEFAULT_BRAND_COLOR, pattern=r"^#[0-9A-Fa-f]{6}$",
         description="CTA badge colour as #RRGGBB.",
     )
+    primary_color: str | None = Field(
+        default=None, pattern=r"^#[0-9A-Fa-f]{6}$",
+        description="Primary brand colour as #RRGGBB: tints the dark fade behind the headline.",
+    )
 
     @field_validator("headline", "cta", "visual_prompt", mode="after")
     @classmethod
@@ -311,10 +341,11 @@ def compose(background: Image.Image, args: BannerArgs, logo: Image.Image | None)
     margin = round(min(width, height) * 0.06)
     image = background.convert("RGBA")
 
-    # dark fade at the bottom so white text stays readable on any background
+    # dark fade at the bottom so white text stays readable on any background; in the primary
+    # brand colour when that is dark enough (fade_color)
     scrim_h = round(height * 0.6)
     alpha = Image.linear_gradient("L").resize((width, scrim_h)).point(lambda v: v * 210 // 255)
-    scrim = Image.new("RGBA", (width, scrim_h), (0, 0, 0, 255))
+    scrim = Image.new("RGBA", (width, scrim_h), fade_color(args.primary_color, args.brand_color) + (255,))
     scrim.putalpha(alpha)
     image.alpha_composite(scrim, (0, height - scrim_h))
 
@@ -361,9 +392,10 @@ def compose(background: Image.Image, args: BannerArgs, logo: Image.Image | None)
 
 
 def banner_filename(args: BannerArgs) -> str:
-    key = json.dumps(
-        [args.platform, args.headline, args.cta, args.visual_prompt, args.brand_color.upper()]
-    )
+    parts = [args.platform, args.headline, args.cta, args.visual_prompt, args.brand_color.upper()]
+    if args.primary_color is not None:   # without one, names stay as they were
+        parts.append(args.primary_color.upper())
+    key = json.dumps(parts)
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
     slug = re.sub(r"[^a-z0-9]+", "-", args.headline.lower()).strip("-")[:30] or "banner"
     return f"{args.platform}_{slug}_{digest}.png"  # same inputs, same file

@@ -6,3 +6,5 @@
 *.npz binary
 *.db binary
 *.sqlite3 binary
+# Three tests read .env.example as bytes and expect CRLF, so every clone (Linux too) gets CRLF.
+.env.example text eol=crlf

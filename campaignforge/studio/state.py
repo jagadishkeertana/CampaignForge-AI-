@@ -137,6 +137,7 @@ class GroundingSnapshot(BaseModel):
     descriptions_by_platform: dict[str, str] = Field(default_factory=dict)
     brand_rules_applied: list[str] = Field(default_factory=list)
     accent_color: str | None = None
+    primary_color: str | None = None   # tints the banner fade; None in runs saved before it existed
     sources: list[str] = Field(default_factory=list)
     excluded: list[ExcludedLine] = Field(default_factory=list)
     replaced_drafts: list[ExcludedLine] = Field(default_factory=list)
@@ -160,6 +161,7 @@ class GroundingSnapshot(BaseModel):
             descriptions_by_platform={k: v.description for k, v in grounding.platforms.items()},
             brand_rules_applied=list(grounding.rules.applied),
             accent_color=grounding.rules.accent_color,
+            primary_color=grounding.rules.primary_color,
             sources=grounding.sources,
             excluded=lines(grounding.excluded),
             replaced_drafts=lines(grounding.replaced),
@@ -178,6 +180,7 @@ class GroundingSnapshot(BaseModel):
             "keyword_only_retrieval": self.keyword_only_retrieval,
             "brand_rules_applied": self.brand_rules_applied,
             "accent_color": self.accent_color,
+            "primary_color": self.primary_color,
             "descriptions_by_platform": self.descriptions_by_platform,
             "claims_by_platform": self.claims_by_platform,
             "cited_lines_by_platform": {k: dump(v) for k, v in self.cited_lines_by_platform.items()},
@@ -207,6 +210,7 @@ class GroundingSnapshot(BaseModel):
             "descriptions_by_platform": per(self.descriptions_by_platform, newer.descriptions_by_platform),
             "brand_rules_applied": newer.brand_rules_applied or self.brand_rules_applied,
             "accent_color": newer.accent_color or self.accent_color,
+            "primary_color": newer.primary_color or self.primary_color,
             "sources": sorted(set(self.sources) | set(newer.sources)),
             "excluded": [e for e in self.excluded if not mine(e.where)]
                         + [e for e in newer.excluded if mine(e.where)],

@@ -255,11 +255,11 @@ def test_broken_image_service_falls_back_inside_the_banner_tool(tmp_path, brand)
 def test_designer_failure_is_retried_then_degrades_to_placeholder(tmp_path, brand, monkeypatch):
     real, calls = graph_mod.stage_banners, []
 
-    def flaky(registry, blueprint, color):
+    def flaky(registry, blueprint, color, **kw):
         calls.append(registry)
         if len(calls) <= 2:
             raise OSError("disk full")
-        return real(registry, blueprint, color)
+        return real(registry, blueprint, color, **kw)
 
     monkeypatch.setattr(graph_mod, "stage_banners", flaky)
     state, out, *_ = studio(tmp_path, brand)

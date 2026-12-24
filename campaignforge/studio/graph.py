@@ -14,7 +14,8 @@
   LinkedIn post that the checks left too short is asked for once more (studio/lengthen.py; one
   writer call per platform per run).
 * researcher: orchestrator.stage_research (never fatal; product mentions are filtered).
-* designer: banner tool at PLATFORM_SPECS sizes, brand accent colour; only weak platforms on revision.
+* designer: banner tool at PLATFORM_SPECS sizes, brand colours (accent badge, primary fade);
+  only weak platforms on revision.
 * strategist_qa (Creative & Brand Critic): budget allocator -> schedule.csv once, deliverables,
   then critic.critique() (hard checks + one LLM rubric call for the platforms under review).
 * assemble: queues ONLY passing assets (approval still required), flags the rest
@@ -528,7 +529,8 @@ class Studio:
         registry = self.fallback_registry if degraded else self.registry
         subset = blueprint.model_copy(update={"creative_briefs": [
             b for b in blueprint.creative_briefs if b.platform in targets]})
-        made, warnings = stage_banners(registry, subset, color)
+        made, warnings = stage_banners(registry, subset, color, primary_color=(
+            state.grounding.primary_color if state.grounding is not None else None))
         # Both registries' banner tools were built with self.logo_path, so it is on every banner
         # made here exactly when it is set (the tool's own result says the same: logo_applied).
         logos = {name: self.logo_path is not None for name in made}
