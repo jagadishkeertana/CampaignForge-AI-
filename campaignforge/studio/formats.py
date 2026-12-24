@@ -31,13 +31,29 @@ SCRIPT_AIM_WORDS = 55   # what the writer is asked for: 55 to 75
 SCRIPT_MIN_WORDS = 45   # below this the critic asks for more (a fix, not a hard failure)
 HOOK_END_S = 5
 CTA_START_S = 25        # at the latest a few seconds more, when the lines before it need them
+PROOF_MIN_S = 5         # the cited lines together, when there is time to spare
 MAX_CAROUSEL_SLIDES = 7  # app choice: cover + up to 5 content slides + CTA slide
+POST_AIM_WORDS, POST_MAX_WORDS = 100, 150   # what the LinkedIn writer is asked for (no hashtags)
+POST_MIN_WORDS = 80     # below this after the checks, the writer is asked once more (lengthen.py)
+
+# The writer's reply holds at most 4 body lines (rag.pipeline.PlatformCopy) and a LinkedIn post
+# opens with its headline, so the headline carries the point of view.
+POST_STRUCTURE = ("the headline states a clear point of view on the audience's problem; then exactly 4 body "
+                  "lines, each one full sentence of 15 to 22 words, that develop one argument in this order: the "
+                  "problem, what that problem costs the team, its cause, a better way to work; then 2 to 3 claims "
+                  "that each cite a different fact")
 
 FORMAT_GUIDANCE: dict[Platform, str] = {
-    Platform.LINKEDIN: ("LinkedIn format: a thought-leadership post. Open the body with a clear point "
-                        "of view on the audience's problem, then 2-3 short professional sentences."),
-    Platform.INSTAGRAM: ("Instagram format: a carousel. Each body line becomes one slide, so write "
-                         "2-4 very short, punchy lines (one idea each)."),
+    Platform.LINKEDIN: (f"LinkedIn format: a thought-leadership post of {POST_AIM_WORDS} to {POST_MAX_WORDS} words "
+                        f"in all: {POST_STRUCTURE}. Each sentence adds something new: never pad and never "
+                        f"repeat an idea. If the facts support fewer claims, write fewer. The body lines "
+                        f"follow the same rules as every uncited line, so describe the cost to the team "
+                        f"without the word \"cost\" and without numbers."),
+    Platform.INSTAGRAM: (f"Instagram format: a carousel. Each body line and each claim becomes one slide: "
+                         f"write 3 to 4 body lines of 6 to 12 words, one sentence and one idea each, plus 1 to "
+                         f"2 claims. The carousel holds {MAX_CAROUSEL_SLIDES} slides with the cover and the call "
+                         f"to action, so write at most {MAX_CAROUSEL_SLIDES - 2} body lines and claims together: "
+                         f"4 body lines and 1 claim, or 3 and 2. A fact listed in fact_ids takes a slide too."),
     Platform.YOUTUBE: (f"YouTube format: a {SCRIPT_SECONDS}-second ad script, read aloud: hook, body lines, "
                        f"claims, call to action. Aim for {SCRIPT_AIM_WORDS} to {SCRIPT_MAX_WORDS} spoken words in "
                        f"all and never more; a shorter script leaves silence. Write a hook of 7 to 10 words "
@@ -149,6 +165,13 @@ def linkedin_post(brief: CreativeBrief) -> str:
     return "\n\n".join([brief.headline, strip_citations(brief.primary_text), brief.cta])
 
 
+def linkedin_words(brief: CreativeBrief) -> int:
+    """The words of the post a reader reads: no citations and no hashtags, a repeated line once."""
+    parts = split_post(brief.primary_text)
+    lines = [brief.headline, *parts.body, *(text for text, _ in parts.cited), brief.cta]
+    return sum(map(_words, {normalise(line): line for line in lines}.values()))
+
+
 def instagram_carousel(brief: CreativeBrief, description: str = "") -> tuple[list[CarouselSlide], str]:
     parts = split_post(brief.primary_text)
     content: list[tuple[str, str | None]] = [(b, None) for b in parts.body]
@@ -164,9 +187,35 @@ def instagram_carousel(brief: CreativeBrief, description: str = "") -> tuple[lis
     return slides, caption or brief.headline
 
 
+def _beat_seconds(hook: int, problem: int, proofs: list[int], cta: int) -> list[int]:
+    """Whole seconds per beat, 30 in all, from the seconds each one needs to be spoken (problem 0:
+    there is none). What is left over goes to the call to action (up to 5 s), then the proof (up
+    to 5 s), then the longest part. A hook that needs less than its 5 s gives some up when the other
+    beats need them. When even that is not enough, the beats with the most room lose a second each
+    (unfit_beats() names those that no longer fit, and the critic reports them)."""
+    need = [hook, *([problem] if problem else []), *proofs, cta]
+    beats = [max(HOOK_END_S, hook), *need[1:]]
+    over = sum(beats) - SCRIPT_SECONDS
+    if over > 0:
+        beats[0] -= min(over, beats[0] - hook)
+    while sum(beats) > SCRIPT_SECONDS:
+        i = max((i for i, s in enumerate(beats) if s > 1), key=lambda i: (beats[i] - 1) / need[i])
+        beats[i] -= 1
+    spare = SCRIPT_SECONDS - sum(beats)
+    grow = min(spare, max(0, SCRIPT_SECONDS - CTA_START_S - beats[-1]))
+    beats[-1] += grow
+    spare -= grow
+    if proofs:
+        grow = min(spare, max(0, PROOF_MIN_S - sum(proofs))) if problem else spare
+        beats[-2] += grow
+        spare -= grow
+    beats[1] += spare       # the problem; without problem and proof, the call to action
+    return beats
+
+
 def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
-    """Timed beats: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s. Longer proof lines
-    start earlier, and the CTA later, as far as the spoken lines need it (SPOKEN_WORDS_PER_SECOND).
+    """Timed beats, continuous from 0 to 30 s: hook 0-5 s, problem 5-20 s, proof 20-25 s, CTA 25-30 s,
+    moved as far as the spoken lines need it (SPOKEN_WORDS_PER_SECOND, see _beat_seconds).
 
     Every cited line is spoken, one beat each with its own source. The first always is; the next
     ones only while the script stays within the word budget and the seconds (else they are only in
@@ -174,29 +223,29 @@ def youtube_script(brief: CreativeBrief) -> list[ScriptBeat]:
     parts = split_post(brief.primary_text)
     hook = parts.hook or brief.headline
     problem = " ".join(s for s in parts.body if normalise(s) != normalise(hook))
-    latest = max(CTA_START_S, SCRIPT_SECONDS - max(1, _seconds(brief.cta)))   # when the CTA must start
+    around = max(HOOK_END_S, _seconds(hook)) + _seconds(problem) + _seconds(brief.cta)
     proofs = parts.cited[:1]
     for line in parts.cited[1:]:
         texts = [text for text, _ in [*proofs, line]]
         if (sum(map(_words, [hook, problem, brief.cta, *texts])) <= SCRIPT_MAX_WORDS
-                and HOOK_END_S + _seconds(problem) + sum(map(_seconds, texts)) <= latest):
+                and around + sum(map(_seconds, texts)) <= SCRIPT_SECONDS):
             proofs.append(line)
-    problem_end = HOOK_END_S + _seconds(problem)
-    needed = [_seconds(text) for text, _ in proofs]
-    end = min(latest, max(CTA_START_S, problem_end + sum(needed)))
 
-    beats = [ScriptBeat(start_s=0, end_s=HOOK_END_S, voiceover=hook, on_screen=brief.headline)]
-    start = HOOK_END_S
-    if problem:
-        start = min(end - 5, max(end - sum(needed), problem_end)) if proofs else end
-        beats.append(ScriptBeat(start_s=HOOK_END_S, end_s=start, voiceover=problem))
-    for i, (text, cite) in enumerate(proofs):
-        stop = end if i == len(proofs) - 1 else start + needed[i]
-        beats.append(ScriptBeat(start_s=start, end_s=stop, voiceover=text, on_screen=text, source=cite))
-        start = stop
-    beats.append(ScriptBeat(start_s=end if proofs or problem else CTA_START_S, end_s=SCRIPT_SECONDS,
-                            voiceover=brief.cta, on_screen=brief.cta))
+    spoken = [(hook, brief.headline, None), *([(problem, "", None)] if problem else []),
+              *((text, text, cite) for text, cite in proofs), (brief.cta, brief.cta, None)]
+    lengths = _beat_seconds(max(1, _seconds(hook)), _seconds(problem),
+                            [max(1, _seconds(text)) for text, _ in proofs], max(1, _seconds(brief.cta)))
+    beats, start = [], 0
+    for (text, on_screen, cite), length in zip(spoken, lengths, strict=True):
+        beats.append(ScriptBeat(start_s=start, end_s=start + length, voiceover=text, on_screen=on_screen,
+                                source=cite))
+        start += length
     return beats
+
+
+def unfit_beats(script: list[ScriptBeat]) -> list[ScriptBeat]:
+    """The beats whose words take longer to speak than the beat lasts."""
+    return [b for b in script if _words(b.voiceover) > (b.end_s - b.start_s) * SPOKEN_WORDS_PER_SECOND]
 
 
 def build_deliverable(brief: CreativeBrief, *, description: str = "",

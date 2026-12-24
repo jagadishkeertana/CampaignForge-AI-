@@ -8,7 +8,14 @@ One prompt in, a reviewed campaign kit out:
 
 - **Research**: competitors, audience pain points and platform trends, each with its source link.
 - **Cited copy**: a LinkedIn post, an Instagram carousel and a YouTube script. Every product line cites
-  a brand document (`[Doc Name, Page X]`) and is checked against it.
+  a brand document (`[Doc Name, Page X]`) and is checked against it. The writer is asked for:
+
+  | Platform | Length asked for |
+  | --- | --- |
+  | LinkedIn | 100-150 words: a point of view (the headline), 4 body sentences of 15-22 words that develop one argument, 2-3 claims citing different facts |
+  | Instagram | 3-4 body lines of 6-12 words and 1-2 claims, at most 7 slides with cover and call to action |
+  | YouTube | 55-75 spoken words in 30 seconds |
+
 - **Banners**: one per platform size, with a FLUX background (or an offline placeholder), headline, CTA
   and logo watermark.
 - **Budget schedule**: day-by-day spend that adds up to the budget exactly.
@@ -205,6 +212,8 @@ compare the two modes. Sources: v3 from [docs/BENCHMARK.md](docs/BENCHMARK.md), 
 - **Do not compare judge scores between v3 and v4.** The CTA anchor in the rubric changed, so the scale
   changed. The critic shares that anchor and v4 has fewer scenarios, so read the critic rows with care too.
   CTA specificity and budget following are measured by code.
+- **v4 was run before the current copy length targets** (LinkedIn 100-150 words, Instagram 3-4 body lines,
+  the extra LinkedIn attempt and the new script timing). No benchmark has measured them yet.
 
 ### Break points
 
@@ -261,9 +270,12 @@ Click and lead figures are estimates, not results.
   names the company and the category, not that the source is right.
 - **A research section can be empty.** A bullet is kept only if a search result supports it. When none does,
   the section says "No reliable results found." and the run warns why.
-- **The YouTube script can still come out short.** The claim checks remove lines. Below 45 spoken words the
-  writer gets one extra attempt, which is used only if it is longer and no worse, so a 30-second script can
-  still have silent gaps.
+- **Copy can still come out short.** The lengths are targets for the writer, not guarantees, and the claim
+  checks remove lines. Below 45 spoken words (YouTube) or 80 words (LinkedIn) the writer gets one extra
+  attempt per platform, used only if it is longer and no worse. It is skipped when a revise asks for shorter
+  copy. A 30-second script can still have silent gaps, and a LinkedIn post can stay under 100 words.
+- **Script times are whole seconds at an assumed 2.5 words per second.** A script close to 75 words may not
+  fit once every part is rounded up; the critic then names the part that is too long, as advice.
 - **Gemini 503s lower quality.** After its retries, the run finishes with template copy or without the
   rejected lines, and says so in a warning.
 
@@ -273,7 +285,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**2181 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
+**2255 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

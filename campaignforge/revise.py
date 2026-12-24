@@ -194,7 +194,7 @@ def revise_campaign(
 ) -> ReviseResult:
     """`guidance`: extra writer context for the platforms being rewritten (the studio's formats).
     `after_copy(revised, grounding, kept briefs, request, context)`: may replace checked copy and its
-    evidence before anything is made from it (the studio's longer YouTube script).
+    evidence before anything is made from it (the studio's longer LinkedIn post or YouTube script).
     `write_files=False`: the caller writes the campaign's files; only banners and queued posts
     are updated here."""
     ref = conversation.state.campaign

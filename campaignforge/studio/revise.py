@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -41,8 +41,21 @@ from campaignforge.tools import publisher
 from campaignforge.tools.publisher import PublishQueue
 
 PREFIX = "revise: "
-# The person wants less text: never ask the writer for a longer script then.
-_LESS_TEXT = re.compile(r"\b(?:short(?:er|en)?|cut|trim|brief(?:er)?|concise|fewer|less)\b", re.I)
+# What an instruction says about length; length_request() is the only reader of these patterns.
+_SHORT_STATE = r"(?:\b(?:is|are|feels?|looks?|seems?)|['’]s)\s+(?:(?:a\s+(?:bit|little)|rather|quite|very|so|really)\s+)?short\b"
+_WANTED_SHORT = re.compile(rf"\b(?:make sure|ensure|so that)\b[^.,;]*?{_SHORT_STATE}", re.I)   # a wish, not a complaint
+_NOT_TOO = re.compile(r"(?:\b(?:not|never)|n['’]t)\s+(?:be\s+)?too\s+(?:short|long)\b", re.I)     # a limit, not a direction
+_CAPPED = re.compile(r"\b(?:no|not|never)\s+(?:be\s+)?longer\s+than\b", re.I)
+_NOT_LONGER = re.compile(r"(?:\b(?:not|never)|n['’]t)\s+(?:make\s+(?:it|them)\s+|be\s+)?(?:any\s+)?"
+                         r"(?:longer|lengthen|expand)\b", re.I)
+_NO_LONGER = re.compile(r"\b(?:no|any)\s+longer\b", re.I)    # "no longer mention Slack": not about length
+_LONGER = re.compile(rf"\btoo\s+short\b|{_SHORT_STATE}|\bnot\s+long\s+enough\b|"
+                     r"n['’]t\s+long\s+enough\b|\blonger\b|\blengthen(?:ed|ing)?\b|\bexpand(?:ed|ing)?\b", re.I)
+_SHORTER = re.compile(r"\b(?:short(?:er|en(?:ed)?)|concise|condensed?|too\s+long)\b", re.I)
+# Less text now, but not clear enough to hold for later revisions ("less formal", "fewer hashtags").
+_LESS_TEXT = re.compile(r"\b(?:short|cut|trim|brief(?:er)?|tighten|tighter|reduce|fewer|less)\b", re.I)
+_SHORT_DECISION = "{} copy: keep it short"
+LengthRequest = Literal["shorter", "longer", "less"]
 OUTPUT_FILES = ("copy_deck.md", "campaign_blueprint.json", "grounding_report.json", "critique_report.json",
                 "schedule.csv", "kit.zip", "state.json")
 # The fields LangGraph appends to instead of replacing (state.py); there is no graph here.
@@ -164,7 +177,14 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
     before = studio._usage()
 
     def guidance(platforms: list[str]) -> list[str]:
-        return studio.writer_context(old, [Platform(p) for p in platforms], rewrite=True)
+        """Called when copy is rewritten, before the writer reads the session's decisions."""
+        length = length_request(instruction)
+        _remember_length(conversation, platforms, length)
+        short = [p for p in platforms if _SHORT_DECISION.format(p) in conversation.state.decisions]
+        studio.keep_short = frozenset(Platform(p) for p in (platforms if length in ("shorter", "less") else short))
+        return [*studio.writer_context(old, [Platform(p) for p in platforms], rewrite=True),
+                *([f"The user asked for shorter {', '.join(short)} copy: that comes before the number of lines "
+                   "and words in the format."] if short else [])]
 
     writer = (studio_writer(deps.grounder, old.config.copy_mode, studio.unsupported_features(old))
               if deps.grounder is not None else nullcontext())
@@ -173,7 +193,7 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
             deps.client, conversation, instruction, grounder=deps.grounder, image_provider=deps.image_provider,
             logo_path=studio.logo_path, brand_color=deps.brand_color, queue=_HoldEdits(studio.queue),
             memory=deps.memory, now=deps.now, tz=studio.tz, guidance=guidance,
-            after_copy=None if _LESS_TEXT.search(instruction) else studio.longer_script, write_files=False)
+            after_copy=studio.longer_copy, write_files=False)
 
     state, changed = _apply_result(old, studio, result)
     if not changed:
@@ -207,6 +227,35 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
         save_state(state, output_dir / "state.json")
         conversation.set_campaign(ref.model_copy(update={"post_ids": ids}))
     return StudioRevision(state, result, changed)
+
+
+def length_request(instruction: str) -> LengthRequest | None:
+    """What the instruction asks of the copy's length. "shorter" and "longer" hold for later revisions;
+    "less" only keeps this one from being lengthened. Shorter and longer together ("the post is too
+    short, but make the hook shorter") is "less": nothing is lengthened and nothing is remembered."""
+    text = _NOT_TOO.sub(" ", _WANTED_SHORT.sub(" short ", instruction))
+    capped = bool(_CAPPED.search(text))
+    text = _CAPPED.sub(" ", text)
+    refused = bool(_NOT_LONGER.search(text))
+    text = _NO_LONGER.sub(" ", _NOT_LONGER.sub(" ", text))
+    longer = bool(_LONGER.search(text))
+    shorter = capped or bool(_SHORTER.search(text))
+    if longer:
+        return "less" if shorter or refused else "longer"
+    if shorter:
+        return "shorter"
+    return "less" if refused or _LESS_TEXT.search(text) else None
+
+
+def _remember_length(conversation: ConversationMemory, platforms: list[str], length: LengthRequest | None) -> None:
+    """ "Make it shorter" also holds for the next revision, until a longer version is asked for."""
+    for name in platforms:
+        decision = _SHORT_DECISION.format(name)
+        if length == "shorter":
+            conversation.decide(decision)
+        elif length == "longer" and decision in conversation.state.decisions:
+            conversation.state.decisions.remove(decision)
+            conversation.save()
 
 
 def _apply_result(old: CampaignState, studio: Studio, result: ReviseResult) -> tuple[CampaignState, list[Platform]]:

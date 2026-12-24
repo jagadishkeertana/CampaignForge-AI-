@@ -230,12 +230,13 @@ def check_format(brief: CreativeBrief, description: str) -> str | None:
     if d.script_words > SCRIPT_MAX_WORDS:
         return f"script is {d.script_words} spoken words, budget {SCRIPT_MAX_WORDS}"
     first = d.script[0] if d.script else None
-    if first is None or (first.start_s, first.end_s) != (0, HOOK_SECONDS):
+    if first is None or first.start_s != 0:
         return "script does not open with a 0-5 s hook"
     words = len(first.voiceover.split())
     if words > HOOK_MAX_WORDS:
         return f"hook is {words} words, more than {HOOK_SECONDS} s ({HOOK_MAX_WORDS} words)"
-    return None
+    # A short hook may end before 5 s when the lines after it need the time (formats._beat_seconds).
+    return None if first.end_s <= HOOK_SECONDS else "script does not open with a 0-5 s hook"
 
 
 def check_citations(state: CampaignState, brief: CreativeBrief, pages: dict[str, str],

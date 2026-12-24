@@ -76,7 +76,7 @@ from campaignforge.rag.screen import has_emoji, normalise_copy
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CreativeBrief, Platform
 from campaignforge.studio import limits as platform_limits
 from campaignforge.studio.formats import SCRIPT_AIM_WORDS, SCRIPT_MIN_WORDS
-from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND
+from campaignforge.studio.formats import SCRIPT_MAX_WORDS, SCRIPT_SECONDS, SPOKEN_WORDS_PER_SECOND, unfit_beats
 from campaignforge.studio.formats import headline_problem, normalise
 from campaignforge.tools.budget import SPLIT_MATCH_PCT, StatedSplit, stated_split
 from campaignforge.studio.preflight import campaign_words_only
@@ -654,6 +654,20 @@ def short_script_fix(state: CampaignState, platform: Platform) -> str | None:
             f"different fact.")
 
 
+def script_timing_fix(state: CampaignState, platform: Platform) -> str | None:
+    """A beat too short for its words. youtube_script() leaves none while the lines fit the 30 seconds
+    in whole seconds; over the word budget, check_char_limits already fails the script."""
+    d = state.deliverables.get(platform)
+    if d is None or d.format != "video_script_30s" or d.script_words > SCRIPT_MAX_WORDS:
+        return None
+    tight = unfit_beats(d.script)
+    if not tight:
+        return None
+    named = "; ".join(f"{b.start_s}-{b.end_s} s has {len(b.voiceover.split())} words, room for "
+                      f"{math.floor((b.end_s - b.start_s) * SPOKEN_WORDS_PER_SECOND)}" for b in tight)
+    return f"Shorten the YouTube voiceover so that every part can be spoken in its time: {named}."
+
+
 def fallback_fixes(report: HardCheckReport, state: CampaignState) -> list[str]:
     audience = state.blueprint.target_audience.persona  # type: ignore[union-attr]
     avoid = (", without " + ", ".join(f"'{w}'" for w in report.blocked_words)) if report.blocked_words else ""
@@ -1201,6 +1215,9 @@ def critique(state: CampaignState, llm, *, brand_rules: Sequence[BrandRule] = ()
         short = short_script_fix(state, platform)
         if short:   # advice only: no hard failure and no cap below the one for any listed fix
             llm_fixes = [short, *llm_fixes]
+        tight = script_timing_fix(state, platform)
+        if tight:   # advice too: the words are within the budget, only the whole seconds do not add up
+            llm_fixes = [tight, *llm_fixes]
         weak = headline_problem(_brief(state, platform).headline)
         if weak == "empty":   # "Watch now": rewrite it, whatever the LLM scored
             score = min(score, EMPTY_HEADLINE_CAP)

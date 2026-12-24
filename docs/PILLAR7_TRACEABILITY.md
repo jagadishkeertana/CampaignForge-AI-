@@ -67,6 +67,7 @@ Status values:
 | 46 | Phase C fix 11: the budget and duration are never invented; the defaults are $5,000 and 14 days, listed as assumptions, and the entered value wins over the request | campaignforge/campaign_terms.py, campaignforge/orchestrator.py (campaign_terms_for), ui/streamlit_app.py | tests/test_phase_c_terms.py::test_no_amount_anywhere_uses_the_defaults_and_says_so, tests/test_phase_c_terms.py::test_amount_only_in_the_request_is_enforced_on_the_blueprint, tests/test_phase_c_terms.py::test_form_and_request_disagree_the_form_wins_with_a_warning, tests/test_phase_c_terms.py::test_replay_of_the_live_run | verified live (2026-12-22) |
 | 47 | Phase C fix 12: the critic cannot send a specific CTA back to a bare generic one | campaignforge/studio/critic.py (generic_cta_suggestion, vet_fixes) | tests/test_phase_c_generic_cta.py::test_a_generic_replacement_is_dropped, tests/test_phase_c_generic_cta.py::test_other_fixes_are_kept, tests/test_phase_c_generic_cta.py::test_replay_of_the_live_runs | verified offline |
 | 48 | Proof Desk: the web UI is served beside the unchanged API and shows each citation beside its line | ui/server.py | tests/test_web_ui.py::test_the_api_contract_is_unchanged, tests/test_web_ui.py::test_a_real_run_shows_every_citation_beside_its_line, tests/test_web_ui.py::test_the_page_calls_only_routes_the_api_has | verified offline |
+| 49 | Copy length and timing: the writer is asked for a 100-150 word LinkedIn argument and 3-4 Instagram lines; a LinkedIn post under 80 words after the checks is written once more, never when shorter copy was asked for; script beats run from 0 to 30 s without a gap and fit their words, or the critic says which do not | campaignforge/studio/formats.py (FORMAT_GUIDANCE, youtube_script), campaignforge/studio/lengthen.py, campaignforge/studio/revise.py, campaignforge/studio/critic.py (script_timing_fix) | tests/test_copy_length.py::test_linkedin_guidance_asks_for_an_argument_of_100_to_150_words, tests/test_copy_length.py::test_instagram_guidance_stays_within_the_carousel, tests/test_copy_length.py::test_a_short_post_is_replaced_by_a_longer_one, tests/test_copy_length.py::test_a_worse_or_failed_second_version_is_dropped_with_its_evidence, tests/test_copy_length.py::test_shorter_copy_is_never_lengthened, tests/test_copy_length.py::test_every_beat_fits_whenever_the_script_can, tests/test_copy_length.py::test_the_critic_reports_a_beat_that_is_too_short | verified offline |
 
 Row 25: the tests check only what the files say. The build and the container checks are under
 "Live evidence". Rows 36-47 are the Phase B and C fixes, made after the v3 benchmark.
@@ -159,7 +160,9 @@ use at most 7 turns for research (was 5), never more than 8.
 
 4 = blueprint + copy writer + one rewrite of rejected lines + critic. Research adds only its
 agent turns; reshaping the notes is done in code, with no LLM call. One more writer call, at most once per
-run, when the checked YouTube script has under 45 spoken words (campaignforge/studio/lengthen.py).
+platform per run, when the checked YouTube script has under 45 spoken words or the LinkedIn post under 80
+words (campaignforge/studio/lengthen.py). The call-budget tests expect 5 and 8, not 4 and 7: their fake
+LinkedIn post is short.
 
 ## Live checks still to run (they call Gemini, DuckDuckGo or Cloudflare)
 
