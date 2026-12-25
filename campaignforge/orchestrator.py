@@ -896,10 +896,11 @@ def campaign_terms_for(request: str, budget_usd: float | None, duration_days: in
 
 def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | None = None,
                     duration_days: int | None = None, context: list[str] = (),
-                    warnings: list[str] | None = None) -> CampaignBlueprint:
+                    warnings: list[str] | None = None, product: str | None = None) -> CampaignBlueprint:
     """1. The blueprint (structured output from the model). Its budget and duration are decided by
     code (campaign_terms): the caller's, else the request's, else the defaults, never the model's
     invention. `warnings`, when given, collects what was defaulted, corrected or overridden.
+    `product`: the company's verified product description, for the audience (never for the terms).
 
     Overrides are checked before the LLM call and re-validated after it (model_copy would skip
     validation: `--days 120` once reached the copy stage as a 120-day blueprint)."""
@@ -910,7 +911,8 @@ def stage_blueprint(client: ToolLLMClient, request: str, *, budget_usd: float | 
     if budget_usd is not None and not budget_usd > 0:
         raise CampaignError(f"--budget must be more than 0 US dollars (got {budget_usd:g}).")
     terms = campaign_terms_for(request, budget_usd, duration_days, context)
-    blueprint = generate_blueprint(client, request, **({"context": list(context)} if context else {})).parsed
+    extra = {**({"context": list(context)} if context else {}), **({"product": product} if product else {})}
+    blueprint = generate_blueprint(client, request, **extra).parsed
     blueprint, found = settle(blueprint, terms)
     if warnings is not None:
         warnings += found

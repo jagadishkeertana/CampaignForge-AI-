@@ -8,7 +8,8 @@ shared criteria (strictness, brand tone, CTA strength) and caps from the text be
 the judge still never sees the critic's scores or fixes.
 
 `cta_level` is the deterministic counterpart of the CTA anchor (evals metric cta_specificity):
-2 = an action verb and a concrete object, value or next step; 1 = a generic action;
+2 = an action verb and a concrete object, value or next step; 1 = a generic action, or one that is
+not complete English ("Book a call for project", rag/cta.py);
 0 = no CTA or a non-action ("Click here").
 
 This text never names the critic or the mode: JUDGE_SYSTEM is blind to both.
@@ -17,6 +18,8 @@ Plain Python, no langgraph.
 from __future__ import annotations
 
 import re
+
+from campaignforge.rag.cta import unfinished_part
 
 STRICTNESS = "Be strict: a 2 must be earned; most competent but ordinary copy deserves 1s."
 
@@ -46,6 +49,16 @@ BRAND_TONE_ANCHOR = """brand_tone (the brand voice is clear, confident and pract
       line or one emoji on LinkedIn.
   0 = breaks a brand rule, shouts (ALL CAPS, "!!!"), is hype-heavy or unprofessional, or has
       several emoji on LinkedIn."""
+
+# For a company workspace (--company): the anchor above states the sample brand's own voice and its
+# LinkedIn emoji rule, so another company's copy would be graded by them. Emoji and other fixed
+# rules of a company are hard checks, from its own documents and memory.
+COMPANY_TONE_ANCHOR = """brand_tone (judge the voice by brand_rules; where they describe none, expect a clear,
+professional one)
+  2 = follows every brand rule given; professional; no hype, no shouting.
+  1 = mostly on-brand but with one lapse: a hype word, an exclamation mark, a cliche or an off-tone
+      line.
+  0 = breaks a brand rule, shouts (ALL CAPS, "!!!"), is hype-heavy or unprofessional."""
 
 GENERIC_CAP = "CAP: generic, template-like copy that could advertise almost any product scores at most 1 on {criterion}."
 
@@ -92,6 +105,8 @@ def cta_level(cta: str | None) -> int:
     if not words or words[0].casefold() not in ACTION_VERBS:
         return 0
     rest = [w.casefold() for w in words[1:]]
+    if unfinished_part(text) is not None:
+        return 1   # "Book a call for project": the object is there, the phrase is broken
     if any(ch.isdigit() for w in rest for ch in w):
         return 2   # "15-minute", "14-day", "3 steps"
     content = [w for w in rest if w not in _FILLER]

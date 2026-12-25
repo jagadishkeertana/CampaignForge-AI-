@@ -75,7 +75,7 @@ def parse_statement(text: str) -> ParseResult:
             else:
                 out.problems.append(
                     "say which colour is primary and which is accent, e.g. "
-                    "'primary colour #0F172A, accent colour #3B82F6'")
+                    "'primary colour #RRGGBB, accent colour #RRGGBB'")
 
     if "emoji" in low:
         allowed = re.search(r"\bemojis? (?:are|is) (?:fine|ok|okay|allowed)\b|\ballow emojis?\b|\buse emojis?\b", low)

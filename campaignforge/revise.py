@@ -191,10 +191,12 @@ def revise_campaign(
     queue: PublishQueue | None = None, memory: BrandMemory | None = None, now=utc_now, tz=None,
     guidance: Callable[[list[str]], Sequence[str]] | None = None,
     after_copy: Callable[..., tuple[CampaignBlueprint, Grounding]] | None = None, write_files: bool = True,
+    fallback_color: str | None = None,
 ) -> ReviseResult:
     """`guidance`: extra writer context for the platforms being rewritten (the studio's formats).
     `after_copy(revised, grounding, kept briefs, request, context)`: may replace checked copy and its
     evidence before anything is made from it (the studio's longer LinkedIn post or YouTube script).
+    `fallback_color`: the banner colour when no document or memory names one (a company workspace).
     `write_files=False`: the caller writes the campaign's files; only banners and queued posts
     are updated here."""
     ref = conversation.state.campaign
@@ -305,6 +307,12 @@ def revise_campaign(
     merged = blueprint.model_dump(mode="json")
     merged["creative_briefs"] = [new[p].model_dump(mode="json") for p in platforms_now]
     blueprint = CampaignBlueprint.model_validate(merged)
+
+    if fallback_color and brand_color == DEFAULT_BRAND_COLOR:
+        # Still the default: either nothing names a colour, or the company's own accent is that colour.
+        accents = [r.value for r in (memory.active() if memory else []) if r.key == "accent_color"]
+        if not accents and not (grounding and grounding.rules.accent_color):
+            brand_color = primary_color or fallback_color
 
     # banners: asked for, or text on the banner changed
     posts_before = {p["id"]: p for p in queue.list_posts() if p["id"] in ref.post_ids}

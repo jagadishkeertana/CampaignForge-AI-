@@ -1,0 +1,15 @@
+office
+desk
+booking
+seat
+seating
+chair
+workplace
+workspace
+hybrid
+commute
+colleague
+occupancy
+facilities
+reception
+layout

@@ -128,6 +128,41 @@ Later changes remember earlier ones. Hashtags and cited facts are kept unless yo
 Add `--images flux` for FLUX banners or `--no-research` to skip the web. The Week 1 pipeline is
 `python -m campaignforge.run_campaign "..."`.
 
+**Company workspaces.** Any company can have campaigns from its own PDFs only. Each one has its own documents,
+index, brand rules, logo, sessions and runs in `outputs\companies\ID`; `outputs\app.db` (SQLite) lists the
+companies, documents and campaigns. Without `--company`, every command works as before.
+
+```cmd
+python -m campaignforge.company create "Acme Tools"
+python -m campaignforge.company add-doc acme-tools C:\docs\datasheet.pdf --type facts
+python -m campaignforge.company add-doc acme-tools C:\docs\style.pdf --type brand
+python -m campaignforge.company set-logo acme-tools C:\docs\logo.png
+python -m campaignforge.company set-words acme-tools C:\docs\words.txt
+python -m campaignforge.company ingest acme-tools
+python -m campaignforge.studio run --company acme-tools --session launch "Launch a 2-week lead-gen campaign for Acme Tools on LinkedIn"
+python -m campaignforge.studio revise --company acme-tools --session launch "Make the LinkedIn tone more executive"
+```
+
+- `list`, `docs ID` and `remove-doc ID DOC` show and remove. `ingest` calls Gemini for embeddings; run it again after
+  adding or removing a document. A run stops before any LLM call when there are no documents or when their hashes
+  differ from the ones the index was built from.
+- `--type` is `facts` (the only source of product claims), `brand`, `playbook` or `other`. It overrides the
+  file-name rules.
+- Only PDFs with real text, up to 20 MB, are accepted. Scanned PDFs are refused: there is no OCR.
+- Nothing falls back to the sample brand. No facts means no product claims and a warning, no logo means no
+  watermark, and no brand colour means a neutral slate and a warning.
+- Add a brand rule with `python -m campaignforge.memory --db outputs\companies\ID\brand_memory.db add "..."`. To
+  let copy use ordinary words from the company's field, such as "office", run
+  `python -m campaignforge.company set-words ID FILE` with a text file of words. It replaces the earlier list and
+  needs no `ingest`. Product names are refused, and claim words such as "free" still need a cited fact.
+- The audience is planned from the product description in the company's own documents: a sentence such as
+  "BrightDesk is a desk booking product for hybrid offices." in a `facts` document. Without one, the run warns.
+  A persona or industry that uses a word from the documents is replaced by a neutral one unless that word is allowed.
+- `data\sample_companies\brightdesk` is a fictional second company, with the commands to add it, for checking that
+  companies stay separate.
+- `python -m campaignforge.company migrate` copies `data\brand_docs`, its logo and its index into a company called
+  `zentrova`. The originals stay as they are, and saved brand rules are not copied.
+
 **Research searches.** With a Tavily key, a run makes one search for competitors, one for audience pain
 points and one trends search per platform: 5 basic searches (5 credits) for three platforms. A search that
 finds nothing is retried once, with at most 3 retries per run, so the most is 8. The run prints the number of
@@ -299,6 +334,12 @@ Click and lead figures are estimates, not results.
   copy. A 30-second script can still have silent gaps, and a LinkedIn post can stay under 100 words.
 - **Script times are whole seconds at an assumed 2.5 words per second.** A script close to 75 words may not
   fit once every part is rounded up; the critic then names the part that is too long, as advice.
+- **Each run has its own publish queue.** It is `publish_queue.db` in the run's folder, for a company too. A queue
+  holds one post per platform and time, but only within that run: two campaigns of the same company can be
+  scheduled for the same slot and nothing warns you. Review each run with its own `--output-dir`.
+- **Company workspaces are command line only for now.** The API, Proof Desk and Streamlit still use the default documents.
+- **Without `--company`, fallback calls to action assume a workflow product**, such as "Book a workflow demo". With
+  `--company` they are neutral ("Book a demo for your team"), but the critic's prompt still shows workflow examples.
 - **Gemini 503s lower quality.** After its retries, the run finishes with template copy or without the
   rejected lines, and says so in a warning.
 
@@ -308,7 +349,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**2358 tests passed on 2026-12-24**, in one normal `python -m pytest -q` run on Windows.
+**2634 tests passed on 2026-12-25** on Windows: every test file once, split over 8 parallel pytest processes.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

@@ -6,17 +6,24 @@ The Week 2 multi-agent studio: plan, create, critique and revise, then a kit for
 `revise` changes a finished run, named by its --session or by its folder (--output-dir, for runs
 started from the API or a UI; the folder then keeps the memory for later turns). Only what you name is rewritten, the critic
 scores it again, and the deck, reports and kit.zip are rebuilt.
+`--company ID` uses that company's own documents, rules, logo, sessions and runs, and nothing else
+(python -m campaignforge.company).
 Nothing is published: passing posts wait in the publish queue for your approval.
 """
 from __future__ import annotations
 
 import argparse
 import sys
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from campaignforge.company.uploads import CompanyError
+from campaignforge.company.workspace import Workspace, check_run_folder, index_problem, open_workspace
 from campaignforge.config import ConfigError, get_settings
 from campaignforge.llm.base import LLMError
 from campaignforge.llm.client import client_options
@@ -30,6 +37,8 @@ from campaignforge.memory.short_term import MAX_NOTES_CHARS, CampaignRef, Conver
 from campaignforge.orchestrator import CampaignError
 from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.run_campaign import image_provider, review_command
+from campaignforge.store import StoreError
+from campaignforge.studio.critic import COMPANY_CRITIC_SYSTEM, CRITIC_SYSTEM
 from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
 from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
                                             parse_budget, prepare_output_dir)
@@ -38,6 +47,13 @@ from campaignforge.studio.state import CampaignState, RunConfig
 from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, DEFAULT_LOGO, resolve_logo
 from campaignforge.tools.registry import ToolError
 from campaignforge.tools.search import SearchLog, searcher_from_settings, tavily_requests_line
+
+# The banner colour of a company whose documents and memory name none. Not DEFAULT_BRAND_COLOR,
+# which is the sample brand's accent.
+COMPANY_FALLBACK_COLOR = "#475569"
+# Paths a company decides itself: option -> its default without --company.
+PATH_DEFAULTS = {"docs": Path("data/brand_docs"), "rag_index": Path("outputs/rag/index.npz"),
+                 "memory": MEMORY_PATH, "sessions_dir": SESSIONS_DIR, "logo": None}
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -54,7 +70,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                      help="revision rounds after the first critique (0 = single shot)")
     run.add_argument("--pass-score", type=float, default=8.0, help="score out of 10 an asset needs")
     run.add_argument("--copy-mode", choices=["strict", "cited"], default="cited")
-    run.add_argument("--output-dir", type=Path, default=Path("outputs/studio"))
+    run.add_argument("--output-dir", type=Path,
+                     help="default: outputs\\studio, or with --company a new folder in the company's runs")
     run.add_argument("--overwrite", action="store_true",
                      help="reuse an output dir that already has a run (its publish queue is kept as a .bak.db)")
     run.add_argument("--session", help="record this campaign in a session, so "
@@ -67,10 +84,60 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     which.add_argument("--output-dir", type=Path,
                        help="the folder of a finished studio run, e.g. outputs\\api\\RUN (no session needed)")
     _shared_options(revise)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    given = ["--" + name.replace("_", "-") for name in PATH_DEFAULTS if getattr(args, name) is not None]
+    if args.company is not None and given:
+        parser.error(f"--company uses the company's own files; remove {', '.join(given)}")
+    if args.company is None:
+        for name, default in PATH_DEFAULTS.items():
+            if getattr(args, name) is None:
+                setattr(args, name, default)
+        if args.command == "run" and args.output_dir is None:
+            args.output_dir = Path("outputs/studio")
+    return args
+
+
+def use_company(args: argparse.Namespace) -> Workspace | None:
+    """Point every path at the company's own files; None without --company. The company id goes no
+    further: the grounder, memory, sessions, logo and outputs only ever see paths."""
+    if args.company is None:
+        if args.output_dir is not None:
+            check_run_folder(None, args.output_dir)
+        return None
+    ws = open_workspace(args.company)
+    args.docs, args.rag_index, args.logo = ws.paths.docs, ws.paths.index, ws.paths.logo
+    args.memory, args.sessions_dir = ws.paths.memory, ws.paths.sessions
+    if args.command == "run" and args.output_dir is None:
+        args.output_dir = ws.paths.runs / f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    if args.output_dir is not None:
+        check_run_folder(ws, args.output_dir)
+    problem = index_problem(ws)
+    if problem is not None:
+        raise CompanyError(problem)
+    return ws
+
+
+@contextmanager
+def campaign_row(ws: Workspace | None, request: str, output_dir: Path) -> Iterator[dict[str, str]]:
+    """The company's campaign in app.db: "running" before any LLM call, then how the run ended. The
+    caller sets ["status"]; a run that raises or is interrupted is "failed". Nothing without --company."""
+    outcome = {"status": "failed"}
+    if ws is None:
+        yield outcome
+        return
+    campaign_id = ws.store.add_campaign(ws.company.id, request, output_dir)
+    try:
+        yield outcome
+    finally:
+        try:
+            ws.store.set_campaign_status(ws.company.id, campaign_id, outcome["status"])
+        except StoreError as exc:      # the run is over and its files are written: only warn
+            print(f"WARNING: the campaign's status could not be saved as {outcome['status']}: {exc}", file=sys.stderr)
 
 
 def _shared_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--company", metavar="ID", help="use this company's documents, rules, logo, sessions and "
+                                                        "runs (python -m campaignforge.company list)")
     parser.add_argument("--provider", choices=PROVIDERS, default=None)
     parser.add_argument("--images", choices=["placeholder", "flux"], default="placeholder")
     parser.add_argument("--logo", type=Path)
@@ -78,11 +145,12 @@ def _shared_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--start-date", type=date.fromisoformat, help="YYYY-MM-DD (default: tomorrow)")
     parser.add_argument("--max-posts", type=int, default=3, choices=range(1, 11), metavar="1-10")
     parser.add_argument("--post-hour", type=int, default=10, choices=range(0, 24), metavar="0-23")
-    parser.add_argument("--docs", type=Path, default=Path("data/brand_docs"))
-    parser.add_argument("--rag-index", type=Path, default=Path("outputs/rag/index.npz"))
-    parser.add_argument("--memory", type=Path, default=MEMORY_PATH)
+    # None = not given: parse_args fills in PATH_DEFAULTS, or --company its own paths.
+    parser.add_argument("--docs", type=Path)
+    parser.add_argument("--rag-index", type=Path)
+    parser.add_argument("--memory", type=Path)
     parser.add_argument("--no-memory", action="store_true", help="ignore saved brand rules")
-    parser.add_argument("--sessions-dir", type=Path, default=SESSIONS_DIR)
+    parser.add_argument("--sessions-dir", type=Path)
 
 
 class Progress:
@@ -119,7 +187,7 @@ def friendly(exc: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'invalid value')}"
 
 
-def make_deps(args: argparse.Namespace, copy_mode: str) -> StudioDeps:
+def make_deps(args: argparse.Namespace, copy_mode: str, ws: Workspace | None = None) -> StudioDeps:
     """The live objects for a run or a revision, from the command line and the settings."""
     if args.logo and not args.logo.is_file():
         raise CampaignError(f"logo not found: {args.logo}")
@@ -128,14 +196,20 @@ def make_deps(args: argparse.Namespace, copy_mode: str) -> StudioDeps:
     client = ToolLLMClient(provider, **client_options(settings), tracker=CostTracker())
     memory = None if args.no_memory else BrandMemory(args.memory)
     grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider), docs_dir=args.docs,
-                             memory=memory, copy_mode=copy_mode)
+                             memory=memory, copy_mode=copy_mode, doc_types=ws.doc_types if ws else None,
+                             neutral_ctas=ws is not None)
+    if ws is not None and args.logo is None:
+        print(f"NOTE: {ws.company.name} has no logo, so banners have no watermark (company set-logo "
+              f"{ws.company.id} FILE).")
+    # --logo, else CAMPAIGNFORGE_LOGO (environment or .env); a missing default is a run warning
+    # (graph designer step), not an error. A company uses its own logo or none.
+    logo = args.logo if ws or args.logo else resolve_logo(getattr(settings, "campaignforge_logo", DEFAULT_LOGO))
     print(f"Model: {provider.name} / {provider.model}")
     log = SearchLog()
     return StudioDeps(client=client, grounder=grounder, image_provider=image_provider(args.images, settings),
                       memory=memory, brand_color=args.brand_color,
-                      # --logo, else CAMPAIGNFORGE_LOGO (environment or .env); a missing
-                      # default is a run warning (graph designer step), not an error
-                      logo_path=args.logo or resolve_logo(getattr(settings, "campaignforge_logo", DEFAULT_LOGO)),
+                      logo_path=logo, fallback_color=COMPANY_FALLBACK_COLOR if ws else None,
+                      critic_system=COMPANY_CRITIC_SYSTEM if ws else CRITIC_SYSTEM, describe_product=ws is not None,
                       max_posts_per_platform=args.max_posts, post_hour=args.post_hour,
                       start_date=args.start_date, search_log=log,
                       searcher=searcher_from_settings(settings, log=log))
@@ -152,14 +226,17 @@ def print_telemetry(tracker: CostTracker) -> None:
 
 def revise_main(args: argparse.Namespace) -> int:
     try:
+        ws = use_company(args)
         check_rag_index(args.rag_index, args.docs)
-    except PreflightError as exc:
+    except (PreflightError, CompanyError, StoreError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     try:
-        deps = make_deps(args, "cited")   # revise_studio uses the run's own copy mode
+        deps = make_deps(args, "cited", ws)   # revise_studio uses the run's own copy mode
         conversation = (ConversationMemory(args.session, args.sessions_dir, client=deps.client) if args.session
                         else open_conversation(args.output_dir, args.sessions_dir, deps.client))
+        if conversation.state.campaign is not None:      # the run a session names must be this company's
+            check_run_folder(ws, Path(conversation.state.campaign.output_dir))
         revision = revise_studio(deps, conversation, " ".join(args.instruction).strip())
     except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_, ToolError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -193,13 +270,14 @@ def main(argv: list[str] | None = None) -> int:
         budget = parse_budget(args.budget) if args.budget is not None else None
         check_options(budget, args.days)
         check_request(request)
+        ws = use_company(args)
         check_rag_index(args.rag_index, args.docs)
         config = RunConfig(request=request, budget_usd=float(budget) if budget is not None else None,
                            duration_days=args.days,
                            do_research=not args.no_research, max_revision_rounds=args.max_rounds,
                            pass_score=args.pass_score, copy_mode=args.copy_mode, output_dir=args.output_dir)
         overwrite_notes = prepare_output_dir(args.output_dir, overwrite=args.overwrite, now=datetime.now())
-    except PreflightError as exc:
+    except (PreflightError, CompanyError, StoreError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     except ValidationError as exc:
@@ -208,18 +286,20 @@ def main(argv: list[str] | None = None) -> int:
     for note in overwrite_notes:
         print(note)
     try:
-        deps = make_deps(args, args.copy_mode)
-        state = run_studio(config, deps, on_update=Progress())
-        if args.session and state.blueprint is not None and state.done:
-            conversation = ConversationMemory(args.session, args.sessions_dir, client=deps.client)
-            conversation.add("user", request)
-            conversation.add("assistant", f"Studio run: {state.revision_round} revision round(s); "
-                             + "; ".join(f"{p.value} {c.score:g}/10" for p, c in state.critiques.items()))
-            conversation.set_campaign(CampaignRef(
-                request=request, output_dir=str(args.output_dir),
-                platforms=[b.platform.value for b in state.blueprint.creative_briefs],
-                post_ids=state.queued_post_ids, research_notes=state.research_notes[:MAX_NOTES_CHARS]))
-    except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_) as exc:
+        with campaign_row(ws, request, args.output_dir) as outcome:    # app.db first, then the LLM
+            deps = make_deps(args, args.copy_mode, ws)
+            state = run_studio(config, deps, on_update=Progress())
+            outcome["status"] = "partial" if incomplete_stages(state) else "done"
+            if args.session and state.blueprint is not None and state.done:
+                conversation = ConversationMemory(args.session, args.sessions_dir, client=deps.client)
+                conversation.add("user", request)
+                conversation.add("assistant", f"Studio run: {state.revision_round} revision round(s); "
+                                 + "; ".join(f"{p.value} {c.score:g}/10" for p, c in state.critiques.items()))
+                conversation.set_campaign(CampaignRef(
+                    request=request, output_dir=str(args.output_dir),
+                    platforms=[b.platform.value for b in state.blueprint.creative_briefs],
+                    post_ids=state.queued_post_ids, research_notes=state.research_notes[:MAX_NOTES_CHARS]))
+    except (CampaignError, ConfigError, LLMError, ValueError, MemoryError_, StoreError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

@@ -49,6 +49,11 @@ def doc_kind(name: str) -> str:
     return OTHER
 
 
+def chunk_kind(chunk: Chunk) -> str:
+    """The type stored for the chunk's document, else today's file-name rules."""
+    return chunk.kind or doc_kind(chunk.doc_name)
+
+
 @dataclass(frozen=True)
 class Fact:
     fact_id: str
@@ -88,7 +93,7 @@ def _streams(chunks: list[Chunk]) -> dict[str, list[tuple[str, int, set[str]]]]:
     """Each fact document as one sentence list: (sentence, page, chunk ids containing it)."""
     streams: dict[str, list[tuple[str, int, set[str]]]] = {}
     for chunk in chunks:
-        if doc_kind(chunk.doc_name) != FACTS:
+        if chunk_kind(chunk) != FACTS:
             continue
         stream = streams.setdefault(chunk.doc_name, [])
         sentences = split_sentences(chunk.text)
@@ -166,7 +171,7 @@ def blocked_names(chunks: Iterable[Chunk]) -> frozenset[str]:
     """Proper nouns in the fact documents: model-written text may not mention them."""
     names: set[str] = set()
     for chunk in chunks:
-        if doc_kind(chunk.doc_name) != FACTS:
+        if chunk_kind(chunk) != FACTS:
             continue
         for sentence in split_sentences(chunk.text):
             tokens = re.findall(r"[A-Za-z][A-Za-z0-9]*", sentence)
@@ -225,7 +230,7 @@ def parse_brand_rules(chunks: Iterable[Chunk]) -> BrandRules:
         return current == value
 
     for chunk in chunks:
-        if doc_kind(chunk.doc_name) not in (BRAND, PLAYBOOK):
+        if chunk_kind(chunk) not in (BRAND, PLAYBOOK):
             continue
         for sentence in split_sentences(chunk.text):
             lowered = sentence.casefold().replace("’", "'")

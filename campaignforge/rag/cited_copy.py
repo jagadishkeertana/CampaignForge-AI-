@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .facts import FACTS, Fact, doc_kind
+from .facts import FACTS, Fact, chunk_kind
 from .ingest import Chunk, split_sentences
 from .screen import _CLAIM_WORDS, _SELF_REFERENCE, normalise_copy, strip_emoji
 from .topics import find_banned_topic
@@ -268,7 +268,7 @@ def product_names(chunks: Iterable[Chunk], vocabulary: frozenset[str] = VOCABULA
     general = vocabulary | EXECUTIVE_WORDS
     names: set[str] = set()
     for chunk in chunks:
-        if doc_kind(chunk.doc_name) != FACTS:
+        if chunk_kind(chunk) != FACTS:
             continue
         for sentence in split_sentences(chunk.text):
             for match in _NAME_RUN.finditer(sentence):

@@ -115,7 +115,8 @@ class HybridIndex:
     def save(self, path: Path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        meta = {"embedder": self.embedder_name, "chunks": [asdict(c) for c in self.chunks]}
+        meta = {"embedder": self.embedder_name, "chunks": [
+            {k: v for k, v in asdict(c).items() if k != "kind"} for c in self.chunks]}
         buffer = io.BytesIO()
         np.savez(buffer, vectors=self._vectors, meta=np.array(json.dumps(meta)))
         temp = path.with_name(path.name + ".tmp")

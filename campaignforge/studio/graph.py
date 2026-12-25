@@ -56,12 +56,13 @@ from campaignforge.orchestrator import (GAP_WARNING, RESEARCH_TOPICS, CampaignEr
                                         stage_blueprint, stage_deck, stage_queue, stage_research,
                                         stage_schedule)
 from campaignforge.rag.errors import RagError
+from campaignforge.rag.facts import Fact
 from campaignforge.rag.pipeline import BrandGrounder, Grounding
 from campaignforge.rag.store import HybridIndex
 from campaignforge.rag.topics import feature_terms
 from campaignforge.revise import _sub_blueprint
 from campaignforge.schemas.blueprint import PLATFORM_SPECS, CampaignBlueprint, Platform
-from campaignforge.studio.critic import contains, critique, enforce_terms, normalise
+from campaignforge.studio.critic import CRITIC_SYSTEM, contains, critique, enforce_terms, normalise
 from campaignforge.studio.findings import Screen, findings_block, findings_in, parse_findings, screen_findings
 from campaignforge.studio.formats import (COPY_GUIDANCE, FORMAT_GUIDANCE, SCRIPT_SECONDS, build_deliverable,
                                           render_deliverable)
@@ -256,6 +257,10 @@ def make_plan(blueprint: CampaignBlueprint, config: RunConfig) -> list[PlanStep]
     ]
 
 
+NO_PRODUCT_FACT = ("The company's documents have no sentence such as '<Product> is a ...', so the audience was "
+                   "guessed from the request alone; check it.")
+
+
 # ---------- dependencies -----------------------------------------------------------------
 @dataclass
 class StudioDeps:
@@ -269,6 +274,11 @@ class StudioDeps:
     search_log: SearchLog | None = None           # the log `searcher` writes to, if it has one
     logo_path: Path | None = None
     brand_color: str = DEFAULT_BRAND_COLOR
+    # Company workspaces only (--company): the banner colour when the company's documents and memory
+    # name none (DEFAULT_BRAND_COLOR is the sample brand's accent), the critic's prompt, and the next one.
+    fallback_color: str | None = None
+    critic_system: str = CRITIC_SYSTEM
+    describe_product: bool = False                # give the blueprint step the verified product description
     max_posts_per_platform: int = 3
     post_hour: int = 10
     start_date: date | None = None
@@ -413,6 +423,12 @@ class Studio:
         given, self._given = self._given, []
         return given
 
+    def _product_fact(self) -> Fact | None:
+        """What the product is, from the company's own documents (company workspaces only)."""
+        if not self.deps.describe_product or self.deps.grounder is None:
+            return None
+        return self.deps.grounder.product_fact()
+
     # ----- nodes -----
     def director(self, state: CampaignState) -> dict[str, Any]:
         cfg, updates, events = state.config, {}, []
@@ -420,12 +436,18 @@ class Studio:
         if state.blueprint is None and _failed(state, NodeName.DIRECTOR) < MAX_ATTEMPTS:
             try:
                 found: list[str] = []   # a defaulted, corrected or overridden budget or duration (fix 11)
+                product = self._product_fact()
                 blueprint = stage_blueprint(self.deps.client, cfg.request, budget_usd=cfg.budget_usd,
-                                            duration_days=cfg.duration_days, warnings=found)
+                                            duration_days=cfg.duration_days, warnings=found,
+                                            **({"product": product.text} if product else {}))
+                if self.deps.describe_product and product is None:
+                    found.append(NO_PRODUCT_FACT)
                 updates.update(blueprint=blueprint, plan_steps=make_plan(blueprint, cfg), warnings=found)
                 events.append(self._event(NodeName.DIRECTOR, "done",
                                           f"planned {_plural(len(updates['plan_steps']), 'step')} for "
-                                          + _plural(len(blueprint.creative_briefs), "platform"), before))
+                                          + _plural(len(blueprint.creative_briefs), "platform")
+                                          + (f"; audience for the product in {product.citation}" if product else ""),
+                                          before))
             except Exception as exc:  # noqa: BLE001
                 key = f"{NodeName.DIRECTOR.value}:{state.revision_round}"
                 tries = state.attempts.get(key, 0)
@@ -618,9 +640,12 @@ class Studio:
         assert blueprint is not None
         targets = ([b.platform for b in blueprint.creative_briefs] if r == 0
                    else [p for p in state.revise_targets])
-        color = self.deps.brand_color
+        color, no_color = self.deps.brand_color, None
         if color == DEFAULT_BRAND_COLOR and state.grounding is not None and state.grounding.accent_color:
             color = state.grounding.accent_color
+        elif color == DEFAULT_BRAND_COLOR and self.deps.fallback_color:
+            color = self.deps.fallback_color
+            no_color = f"No brand colour in this company's documents or memory; banners use the neutral {color}."
         degraded = attempt >= MAX_ATTEMPTS - 1
         registry = self.fallback_registry if degraded else self.registry
         subset = blueprint.model_copy(update={"creative_briefs": [
@@ -638,6 +663,8 @@ class Studio:
             warnings = warnings + ["banners made with the placeholder background after failed attempts"]
         if self.logo_warning and self.logo_warning not in state.warnings:
             warnings = warnings + [self.logo_warning]
+        if no_color and no_color not in state.warnings:
+            warnings = warnings + [no_color]
         return {"banners": banners, "design_round": r, "warnings": warnings,
                 "banner_logos": {**state.banner_logos, **{Platform(k): v for k, v in logos.items()}},
                 "_message": f"{len(made)} visual(s) in {color}"}
@@ -693,7 +720,7 @@ class Studio:
         known = list(dict.fromkeys(state.unsupported_terms + [k for _, k in detected] + used))
         view = state.model_copy(update={**updates, "unsupported_terms": known})
         found = critique(view, self.critic_llm, brand_rules=rules, checker=self._checkers or None,
-                         platforms=targets, corpus=corpus)
+                         platforms=targets, corpus=corpus, system=self.deps.critic_system)
         if corpus is not None and any(c.error for c in found.values()):
             warnings.append(NO_CRITIC_FEATURE_CHECK)
         # Source 2: the critic's feature list (verified in critic.missing_features); merged.

@@ -199,7 +199,7 @@ def revise_studio(deps: StudioDeps, conversation: ConversationMemory, instructio
             deps.client, conversation, instruction, grounder=deps.grounder, image_provider=deps.image_provider,
             logo_path=studio.logo_path, brand_color=deps.brand_color, queue=_HoldEdits(studio.queue),
             memory=deps.memory, now=deps.now, tz=studio.tz, guidance=guidance,
-            after_copy=studio.longer_copy, write_files=False)
+            after_copy=studio.longer_copy, write_files=False, fallback_color=deps.fallback_color)
 
     state, changed = _apply_result(old, studio, result)
     if not changed:

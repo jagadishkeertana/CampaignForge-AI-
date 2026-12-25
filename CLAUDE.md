@@ -17,7 +17,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: n
 
 ## Environment (Windows 11, CMD)
 - Python: `.venv\Scripts\python` (activate with `.venv\Scripts\activate`).
-- Tests: `python -m pytest -q` (2358 passed on 2026-12-24 in one normal run, all offline with fakes; 12 of them replay saved runs and skip without `outputs/`; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
+- Tests: `python -m pytest -q` (2634 passed on 2026-12-25, every test file once in 8 parallel processes, about 80 s, against 340 s in one process; all offline with fakes; 12 of them replay saved runs and skip without `outputs/`; tests/conftest.py empties TAVILY_API_KEY and fails any real Tavily request). Run them after every change; report only what you observed.
 - `.env.example` and `requirements.txt` use CRLF line endings; other files use LF.
 - Only a free Gemini key is funded. `DEFAULT_PROVIDER=gemini`, model `gemini-3.5-flash-lite`. The Claude provider is built and offline-tested but the Console account has no API credits.
 
@@ -34,6 +34,7 @@ multi-agent, critic loop, evals, FastAPI + Streamlit UI, Dockerfile. Deadline: n
 - `ui/streamlit_app.py`: Streamlit client of the API (`CAMPAIGNFORGE_API_URL`, default http://localhost:8000): form, progress polled every 2 s, banners beside their copy, research notes, schedule, zip download; banners cached with `st.cache_data`.
 - `Dockerfile` (python:3.11-slim, non-root `app`, fonts-dejavu-core, ports 8000/8501), `docker-compose.yml` (api + Streamlit ui, `.env` at run time, `./outputs` mounted), `.dockerignore`. Built and checked 2026-12-22; stop anything on ports 8000/8501 first.
 - `ui/server.py` + `ui/web/`: Proof Desk, a web UI served by the same process as the API (not in Docker compose).
+- `campaignforge/store/` (the only code that opens `outputs/app.db`; `database.py` tables companies, documents, index_sources, campaigns; `paths.py` company id -> `outputs/companies/<id>/`) and `campaignforge/company/` (`uploads.py` file checks, `workspace.py` create/ingest/migrate/index check, `cli.py`). `studio run|revise --company ID`: `studio/cli.py` `use_company` turns the id into paths; nothing below it sees the id. Stored document types reach the claim code as `Chunk.kind` (`facts.chunk_kind`, set when the index loads). Each run keeps its own `publish_queue.db`. A company run uses `COMPANY_CRITIC_SYSTEM` (no Zentrova voice), a slate fallback colour and neutral CTA examples and fallbacks (`BrandGrounder(neutral_ctas=True)`: `NEUTRAL_CTAS`, `neutral_cta_versions`, `WRITER_SYSTEM_CITED_NEUTRAL`), rejects a CTA that is not complete English (`rag/cta.py`, also `cta_level` 1 for every run) and gives the blueprint step the anchor fact (`BrandGrounder.product_fact`, `PRODUCT_PROMPT`). `data/sample_companies/brightdesk/` (fictional, written by `scripts/make_brightdesk.py`; README has the commands) is the second company for a live separation check.
 - `campaignforge/campaign_terms.py`: reads the budget and duration from the request, applies the defaults; no LLM.
 - `scripts/check_run.py` (one finished run, point by point), `scripts/check_split.py` (budget split per benchmark), `scripts/make_logo.py`: no LLM calls.
 - `scripts/check_flux.py`: one live FLUX image to `outputs\flux_check.png`; prints size or a one-line error, never keys.
@@ -57,6 +58,8 @@ python -m campaignforge.evals run --modes single,loop --repeats 3 --scenarios al
 python -m campaignforge.evals report --in outputs\eval1
 python -m campaignforge.evals rejudge --in outputs\eval1
 python -m campaignforge.evals judge-check
+python -m campaignforge.company create NAME | list | docs ID | add-doc ID FILE --type facts | remove-doc ID DOC | set-logo ID FILE | set-words ID FILE | ingest ID | migrate
+python -m campaignforge.studio run --company ID --session s1 --no-research "..."
 python -m uvicorn campaignforge.api.app:app --port 8000
 python -m uvicorn ui.server:app --port 8000        (API + Proof Desk)
 python -m streamlit run ui\streamlit_app.py
@@ -68,6 +71,7 @@ docker compose up --build
 
 ## Status (2026-12-24)
 - Pillars 1-7, the Phase B and C fixes and `studio revise` are built and committed on branch `phase-b-fixes` (108da7e). Seven later fixes (queue_status, revise keeps facts, revise by folder, longer YouTube script, research per platform, one-copy kit deck, claim words for the writer) and the retry field and search log are committed (9865dd6). All of that is on `master`, with the CRLF rule, the streaming demo and the primary-colour banner fade (4691dcf). Uncommitted: research findings for the writer (`studio/findings.py`).
+- Company workspaces, Phase 1 (branch `feature/company-workspaces`, uncommitted, 2026-12-25): store, company CLI, `--company` on studio run/revise, migrate. Live: BrightDesk was ingested and run on 2026-12-25 (`outputs\companies\brightdesk\runs\20261225-125712-dd9cc8`), separation correct. Fixed after it, tested with fakes only and NOT VERIFIED live: complete-English CTAs, the audience from the product description, `company set-words`. Phase 2 (not started): API endpoints, company picker and upload page, campaigns read from app.db after a restart.
 - Phase B (after v3): specific CTAs, critic suggestions checked by our own copy rules, duplicate headlines, research reasons, eval manifest. Phase C: budget split follows the request (8, 8b), logo watermark (9), different CTA per platform (10), code defaults $5,000 / 14 days (11), no generic CTA suggestions (12). Clause-to-test maps: `docs/PILLAR5_TRACEABILITY.md`, `docs/PILLAR6_TRACEABILITY.md`, `docs/PILLAR7_TRACEABILITY.md` (rows 36-47 are Phase B/C, 48 Proof Desk).
 - Benchmarks (Gemini `gemini-3.5-flash-lite`): v3 is the main one, `docs/BENCHMARK.md` (`outputs\v3`, 180 runs, before Phase B/C). `docs/BENCHMARK_v4.md` (`outputs\v4check`, 20 runs, n=1 per mode) checks the fixes: CTA specificity 0% -> 100%, budget follows the request 0/12 -> 4/4 (`scripts\check_split.py`). `docs/BREAKPOINTS.md` (`outputs\break3`): 10 inputs, all as expected. Never compare v3 and v4 judge scores: the CTA anchor changed.
 - Docker: verified 2026-12-22. A fresh build of 17534aa passed `outputs\check_docker.py` (14 passed, 0 failed); three live campaigns ran in the compose containers on an earlier image.

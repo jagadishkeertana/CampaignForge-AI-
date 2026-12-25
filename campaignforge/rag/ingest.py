@@ -42,6 +42,9 @@ class Chunk:
     page: int  # 1-based physical PDF page
     text: str
     headings: tuple[str, ...] = ()  # sentences in `text` that are section headings
+    # The document type a person chose at upload; "" = none stored, so the file name decides
+    # (facts.chunk_kind). Set when an index is loaded for a company, never saved in the index.
+    kind: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "headings", tuple(self.headings))  # JSON gives a list
