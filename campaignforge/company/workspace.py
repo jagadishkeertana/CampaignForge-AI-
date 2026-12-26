@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 from campaignforge.rag.embeddings import Embedder
 from campaignforge.rag.errors import RagError
@@ -16,12 +19,14 @@ from campaignforge.rag.ingest import FolderScan, doc_name_from_path, load_folder
 from campaignforge.rag.store import HybridIndex
 from campaignforge.store import OUTPUTS, AppStore, Company, CompanyPaths, StoreError, company_of, valid_company_id
 
-from .uploads import ALLOWED_WORDS, CompanyError, add_document, set_logo
+from .uploads import (ALLOWED_WORDS, AlreadyExists, CompanyError, NotFound, add_document, names_among, read_words,
+                      set_logo)
 
 ZENTROVA = "zentrova"
 BRAND_DOCS = Path("data/brand_docs")        # what migrate copies; never changed
 BRAND_LOGO = Path("data/brand/logo.png")
 BRAND_INDEX = Path("outputs/rag/index.npz")
+EMBED_BATCH = 20            # texts per step of the ingest progress; also GeminiEmbedder's request size
 
 
 @dataclass(frozen=True)
@@ -54,11 +59,11 @@ def create_company(store: AppStore, name: str, company_id: str | None = None) ->
     companies = store.companies()
     same = next((c for c in companies if c.name.casefold() == name.casefold()), None)
     if same is not None:
-        raise CompanyError(f"{same.name} already exists (id {same.id})")
+        raise AlreadyExists(f"{same.name} already exists (id {same.id})")
     company_id = company_id or make_id(name, {c.id for c in companies})
     paths = CompanyPaths(store.root, company_id)
     if paths.folder.exists():      # left by something else: never adopt files nobody recorded
-        raise CompanyError(f"{paths.folder} already exists but is not a recorded company; move it away first")
+        raise AlreadyExists(f"{paths.folder} already exists but is not a recorded company; move it away first")
     company = store.add_company(company_id, name)
     paths.create()
     return Workspace(company, paths, store)
@@ -69,7 +74,7 @@ def open_workspace(company_id: str, root: Path = OUTPUTS) -> Workspace:
     company = store.company(company_id)
     if company is None:
         known = ", ".join(c.id for c in store.companies()) or "none yet"
-        raise CompanyError(f"no company {company_id!r} (known: {known}); see: python -m campaignforge.company list")
+        raise NotFound(f"no company {company_id!r} (known: {known}); see: python -m campaignforge.company list")
     return Workspace(company, CompanyPaths(store.root, company.id), store)
 
 
@@ -78,33 +83,58 @@ def file_hashes(paths: CompanyPaths) -> dict[str, str]:
     """file name -> sha256 of every PDF in docs/ now, read from the disk and not from app.db."""
     if not paths.docs.is_dir():
         return {}
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths.docs.iterdir())
-            if p.is_file() and p.suffix.lower() == ".pdf"}
+    found = {}
+    for p in sorted(paths.docs.iterdir()):
+        if p.is_file() and p.suffix.lower() == ".pdf":
+            try:
+                found[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+            except FileNotFoundError:      # removed since the folder was listed
+                pass
+    return found
+
+
+@dataclass(frozen=True)
+class IndexState:
+    state: str                # "no_documents", "not_indexed", "out_of_date" or "ready"
+    changes: str              # why it is out of date: "added: a.pdf; removed: b.pdf"
+    documents: dict[str, str]     # file name -> "indexed", "not_indexed" or "missing" (no file in docs/)
+
+
+def index_state(ws: Workspace) -> IndexState:
+    """Whether the company can run. The index is out of date when the documents' hashes differ from
+    the ones it was built from."""
+    now, built = file_hashes(ws.paths), ws.store.index_sources(ws.company.id)
+    if not ws.paths.index.is_file():
+        built = {}
+    documents = {d.file_name: "missing" if d.file_name not in now
+                 else "indexed" if built.get(d.file_name) == now[d.file_name] else "not_indexed"
+                 for d in ws.store.documents(ws.company.id)}
+    if not now:
+        return IndexState("no_documents", "", documents)
+    if not built:
+        return IndexState("not_indexed", "", documents)
+    changes = {"added": now.keys() - built.keys(), "removed": built.keys() - now.keys(),
+               "changed": {n for n in now.keys() & built.keys() if now[n] != built[n]}}
+    what = "; ".join(f"{k}: {', '.join(sorted(v))}" for k, v in changes.items() if v)
+    return IndexState("out_of_date" if what else "ready", what, documents)
 
 
 def index_problem(ws: Workspace) -> str | None:
-    """Why this company cannot run yet, with the command that fixes it, or None. The index is out
-    of date when the documents' hashes differ from the ones it was built from."""
-    cid = ws.company.id
-    now = file_hashes(ws.paths)
-    if not now:
+    """Why this company cannot run yet, with the command that fixes it, or None."""
+    cid, found = ws.company.id, index_state(ws)
+    if found.state == "no_documents":
         return (f"{ws.company.name} has no documents, so nothing was generated. Add one: "
                 f"python -m campaignforge.company add-doc {cid} FILE.pdf --type facts")
-    ingest = f"python -m campaignforge.company ingest {cid}"
-    built = ws.store.index_sources(cid)
-    if not built or not ws.paths.index.is_file():
-        return f"{ws.company.name}'s documents are not indexed yet; nothing was generated. Run: {ingest}"
-    if now != built:
-        changes = {"added": now.keys() - built.keys(), "removed": built.keys() - now.keys(),
-                   "changed": {n for n in now.keys() & built.keys() if now[n] != built[n]}}
-        what = "; ".join(f"{k}: {', '.join(sorted(v))}" for k, v in changes.items() if v)
-        return f"{ws.company.name}'s index is out of date ({what}); nothing was generated. Run: {ingest}"
+    run = f"python -m campaignforge.company ingest {cid}"
+    if found.state == "not_indexed":
+        return f"{ws.company.name}'s documents are not indexed yet; nothing was generated. Run: {run}"
+    if found.state == "out_of_date":
+        return f"{ws.company.name}'s index is out of date ({found.changes}); nothing was generated. Run: {run}"
     return None
 
 
-def ingest(ws: Workspace, embedder: Callable[[], Embedder]) -> tuple[HybridIndex, FolderScan]:
-    """Build the company's index from its own docs/ only. `embedder` is called once the documents
-    have been read, so a problem with them costs no API call."""
+def check_documents(ws: Workspace) -> dict[str, str]:
+    """The documents' hashes, or a CompanyError when they cannot be indexed. Calls nothing."""
     before = file_hashes(ws.paths)
     missing = [d.file_name for d in ws.store.documents(ws.company.id) if d.file_name not in before]
     if missing:
@@ -112,15 +142,75 @@ def ingest(ws: Workspace, embedder: Callable[[], Embedder]) -> tuple[HybridIndex
                            f"remove-doc {ws.company.id} NAME, or put the file back")
     if not before:
         raise CompanyError(index_problem(ws))
+    return before
+
+
+class _Counted:
+    """An embedder that reports its progress: on_progress(texts done, texts to do)."""
+
+    def __init__(self, inner: Embedder, on_progress: Callable[[int, int], None]) -> None:
+        self.name, self._inner, self._report = inner.name, inner, on_progress
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        self._report(0, len(texts))
+        parts = []
+        for start in range(0, len(texts), EMBED_BATCH):
+            parts.append(self._inner.embed_documents(texts[start:start + EMBED_BATCH]))
+            self._report(min(start + EMBED_BATCH, len(texts)), len(texts))
+        return np.concatenate(parts)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self._inner.embed_query(text)
+
+
+def ingest(ws: Workspace, embedder: Callable[[], Embedder],
+           on_progress: Callable[[int, int], None] | None = None) -> tuple[HybridIndex, FolderScan]:
+    """Build the company's index from its own docs/ only. `embedder` is called once the documents
+    have been read, so a problem with them costs no API call. The old index stays in place, and
+    usable, until the new one is complete."""
+    before = check_documents(ws)
     scan = scan_folder(ws.paths.docs)
     try:
         previous = HybridIndex.load(ws.paths.index)      # this company's own vectors only
     except RagError:
         previous = None
-    index = HybridIndex.build(scan.chunks, embedder(), previous)
-    index.save(ws.paths.index)
-    ws.store.set_index_sources(ws.company.id, before)    # last: an interrupted ingest stays out of date
+    live = embedder()
+    index = HybridIndex.build(scan.chunks, _Counted(live, on_progress) if on_progress else live, previous)
+    _swap_in(ws, index, before)
     return index, scan
+
+
+def _swap_in(ws: Workspace, index: HybridIndex, sources: dict[str, str]) -> None:
+    """Write the index beside the old one, then replace it. The record of what the index was built
+    from is empty in between: if the program dies there, the index counts as not built, and never as
+    built from the older documents."""
+    cid, new = ws.company.id, ws.paths.index.with_name("index.new.npz")
+    old_sources = ws.store.index_sources(cid)
+    try:
+        index.save(new)
+        ws.store.set_index_sources(cid, {})
+        try:
+            os.replace(new, ws.paths.index)
+        except OSError as exc:       # the old file is still there, so its record is right again
+            ws.store.set_index_sources(cid, old_sources)
+            raise CompanyError(f"cannot replace {ws.paths.index} ({type(exc).__name__}); the old index is unchanged. "
+                               "Close any program that has it open and try again") from exc
+        ws.store.set_index_sources(cid, sources)
+    finally:
+        for left in (new, new.with_name(new.name + ".tmp")):       # .tmp: HybridIndex.save was cut short
+            left.unlink(missing_ok=True)
+
+
+def ingest_warnings(ws: Workspace) -> list[str]:
+    """What to know after an ingest that worked."""
+    notes = []
+    if not any(d.doc_type == "facts" for d in ws.store.documents(ws.company.id)):
+        notes.append("no document has the type facts, so campaigns will have no product claims.")
+    names = names_among(ws.paths, read_words(ws.paths), ws.doc_types)
+    if names:      # the words were set before the document that names the product was added
+        notes.append(f"allowed_words.txt holds product or plan names: {', '.join(names)}. Remove them and set the "
+                     "words again, or uncited lines may name the product.")
+    return notes
 
 
 # ---------- today's Zentrova documents ----------------------------------------------------
@@ -186,5 +276,6 @@ def check_run_folder(ws: Workspace | None, output_dir: Path, root: Path = OUTPUT
         raise CompanyError(f"--company {ws.company.id}: {output_dir} {whose}; use a folder directly in {ws.paths.runs}")
 
 
-__all__ = ["CompanyError", "Migration", "StoreError", "Workspace", "check_run_folder", "create_company", "file_hashes",
-           "index_problem", "ingest", "make_id", "migrate_zentrova", "open_workspace"]
+__all__ = ["CompanyError", "IndexState", "Migration", "StoreError", "Workspace", "check_documents", "check_run_folder",
+           "create_company", "file_hashes", "index_problem", "index_state", "ingest", "ingest_warnings", "make_id",
+           "migrate_zentrova", "open_workspace"]

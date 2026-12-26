@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -38,7 +37,7 @@ from campaignforge.orchestrator import CampaignError
 from campaignforge.rag.pipeline import BrandGrounder
 from campaignforge.run_campaign import image_provider, review_command
 from campaignforge.store import StoreError
-from campaignforge.studio.critic import COMPANY_CRITIC_SYSTEM, CRITIC_SYSTEM
+from campaignforge.studio.company import COMPANY_FALLBACK_COLOR, company_settings, new_run_folder
 from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
 from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
                                             parse_budget, prepare_output_dir)
@@ -48,9 +47,6 @@ from campaignforge.tools.banner import DEFAULT_BRAND_COLOR, DEFAULT_LOGO, resolv
 from campaignforge.tools.registry import ToolError
 from campaignforge.tools.search import SearchLog, searcher_from_settings, tavily_requests_line
 
-# The banner colour of a company whose documents and memory name none. Not DEFAULT_BRAND_COLOR,
-# which is the sample brand's accent.
-COMPANY_FALLBACK_COLOR = "#475569"
 # Paths a company decides itself: option -> its default without --company.
 PATH_DEFAULTS = {"docs": Path("data/brand_docs"), "rag_index": Path("outputs/rag/index.npz"),
                  "memory": MEMORY_PATH, "sessions_dir": SESSIONS_DIR, "logo": None}
@@ -108,7 +104,7 @@ def use_company(args: argparse.Namespace) -> Workspace | None:
     args.docs, args.rag_index, args.logo = ws.paths.docs, ws.paths.index, ws.paths.logo
     args.memory, args.sessions_dir = ws.paths.memory, ws.paths.sessions
     if args.command == "run" and args.output_dir is None:
-        args.output_dir = ws.paths.runs / f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+        args.output_dir = new_run_folder(ws, datetime.now())
     if args.output_dir is not None:
         check_run_folder(ws, args.output_dir)
     problem = index_problem(ws)
@@ -195,12 +191,11 @@ def make_deps(args: argparse.Namespace, copy_mode: str, ws: Workspace | None = N
     provider = build_tool_provider(settings, args.provider)
     client = ToolLLMClient(provider, **client_options(settings), tracker=CostTracker())
     memory = None if args.no_memory else BrandMemory(args.memory)
+    own = company_settings(ws)
     grounder = BrandGrounder(args.rag_index, build_embedder(settings, provider), docs_dir=args.docs,
-                             memory=memory, copy_mode=copy_mode, doc_types=ws.doc_types if ws else None,
-                             neutral_ctas=ws is not None)
-    if ws is not None and args.logo is None:
-        print(f"NOTE: {ws.company.name} has no logo, so banners have no watermark (company set-logo "
-              f"{ws.company.id} FILE).")
+                             memory=memory, copy_mode=copy_mode, **own.grounder)
+    if own.no_logo:
+        print(f"NOTE: {own.no_logo} (company set-logo {ws.company.id} FILE).")
     # --logo, else CAMPAIGNFORGE_LOGO (environment or .env); a missing default is a run warning
     # (graph designer step), not an error. A company uses its own logo or none.
     logo = args.logo if ws or args.logo else resolve_logo(getattr(settings, "campaignforge_logo", DEFAULT_LOGO))
@@ -208,8 +203,7 @@ def make_deps(args: argparse.Namespace, copy_mode: str, ws: Workspace | None = N
     log = SearchLog()
     return StudioDeps(client=client, grounder=grounder, image_provider=image_provider(args.images, settings),
                       memory=memory, brand_color=args.brand_color,
-                      logo_path=logo, fallback_color=COMPANY_FALLBACK_COLOR if ws else None,
-                      critic_system=COMPANY_CRITIC_SYSTEM if ws else CRITIC_SYSTEM, describe_product=ws is not None,
+                      logo_path=logo, **own.studio,
                       max_posts_per_platform=args.max_posts, post_hour=args.post_hour,
                       start_date=args.start_date, search_log=log,
                       searcher=searcher_from_settings(settings, log=log))

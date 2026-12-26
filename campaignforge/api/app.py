@@ -1,18 +1,24 @@
 """Pillar 7: FastAPI service over the Week 2 studio.
 
-    POST /campaigns                       start a run (same preflight as the CLI; 422 + message)
+    POST /campaigns                       start a run (same preflight as the CLI; 422 + message);
+                                          "company": use that company's own files
+    GET  /campaigns?company=ID            that company's campaigns; without it, those of the default documents
     GET  /campaigns/{id}                  status, which agent is working, events, notices, scores, copy
     GET  /campaigns/{id}/kit              kit.zip (banners/, copy_deck.md, schedule.csv)
     GET  /campaigns/{id}/banners/{name}   one banner PNG
+    /companies ...                        company workspaces (companies.py)
     GET  /health                          liveness for Docker
 
 Design notes
 * No change to the studio: progress comes from run_studio(on_update=...), which already hands
   over the whole CampaignState after every node (events, next_node, errors, critiques).
-* One run at a time (a lock; a second POST while one runs gets 409). Each run gets its own
-  output folder under CAMPAIGNFORGE_API_OUTPUTS (default outputs/api), so runs never collide
+* One job at a time, a campaign or an ingest: a second one gets 409. The slot is a row in app.db,
+  taken in one step together with the job's own row. Each run gets its own output folder under
+  CAMPAIGNFORGE_API_OUTPUTS (default outputs/api), or in the company's runs/, so runs never collide
   and the review CLI works on an API run's folder.
-* Jobs live in memory: restarting the API forgets them (their folders stay on disk).
+* Campaigns survive a restart (jobs.py): status in outputs/app.db, results in the run's state.json.
+  When the API starts, the jobs it was running before are marked interrupted. Use one API process
+  per outputs folder: a second one would mark the first one's job.
 * Banner backgrounds: CAMPAIGNFORGE_IMAGES=placeholder (default) or flux (Cloudflare keys in .env).
 * Logo watermark: CAMPAIGNFORGE_LOGO (default data/brand/logo.png); missing = a run warning.
 * create_app(build_deps=...) lets tests inject fake LLMs; the default mirrors the studio CLI.
@@ -24,26 +30,33 @@ from __future__ import annotations
 import csv
 import os
 import threading
-import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from campaignforge.api.companies import Backend, company_routes, index_message
+from campaignforge.api.guard import CompanyGuard
+from campaignforge.api.jobs import Job, saved_job
+from campaignforge.company.uploads import AlreadyExists, CompanyError, NotFound
+from campaignforge.company.workspace import Workspace, index_state
+from campaignforge.rag.embeddings import Embedder
 from campaignforge.schemas.blueprint import Platform
+from campaignforge.store import OUTPUTS, Campaign, SlotBusy, StoreError, new_public_id
+from campaignforge.studio.company import company_settings, new_run_folder
 from campaignforge.studio.graph import StudioDeps, incomplete_stages, run_studio
 from campaignforge.studio.preflight import (PreflightError, check_options, check_rag_index, check_request,
                                             parse_budget, prepare_output_dir)
 from campaignforge.studio.state import CampaignState, RunConfig
 
 PLATFORM_NAMES = {Platform.LINKEDIN: "LinkedIn", Platform.INSTAGRAM: "Instagram", Platform.YOUTUBE: "YouTube"}
-Deps = Callable[[RunConfig], StudioDeps]
+Deps = Callable[..., StudioDeps]      # build(config), or build(config, workspace) for a company's run
 Runner = Callable[..., CampaignState]
 
 
@@ -56,6 +69,7 @@ class CampaignCreate(BaseModel):
     platforms: list[str] | None = None              # subset of linkedin / instagram / youtube
     max_rounds: int = Field(default=2, ge=0, le=3)
     research: bool = False                          # web search (ddgs); off by default
+    company: str | None = None                      # a company id; None = the default documents
 
 
 def _one_line(errors: list[dict[str, Any]]) -> str:
@@ -89,33 +103,14 @@ def request_with_platforms(request: str, platforms: list[Platform] | None) -> st
     return f"{request.rstrip()} Platforms: {listed} only."
 
 
-# ---------- jobs -------------------------------------------------------------------------
-@dataclass
-class Job:
-    id: str
-    request: str
-    output_dir: Path
-    created_at: datetime
-    status: str = "queued"            # queued -> running -> done | partial | failed
-    state: CampaignState | None = None
-    error: str | None = None
-    notes: list[str] = field(default_factory=list)
-    incomplete: list[str] = field(default_factory=list)
-    finished_at: datetime | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-
-    def update(self, state: CampaignState) -> None:
-        with self.lock:
-            self.state = state
-
-
+# ---------- what a campaign looks like ----------------------------------------------------
 def _event(e) -> dict[str, Any]:
     return {"agent": e.node.value, "status": e.status, "message": e.message, "at": e.at.isoformat()}
 
 
 def current_agent(job: Job) -> str | None:
     """Which agent is working now: the director's choice of next node (None when finished)."""
-    if job.status not in ("queued", "running"):
+    if job.status != "running" or job.elsewhere:
         return None
     s = job.state
     if s is None or not s.events:
@@ -143,12 +138,19 @@ def schedule_rows(path: Path | None) -> list[dict[str, Any]]:
         return []
 
 
+def row_view(row: Campaign) -> dict[str, Any]:
+    """One line of the campaign list."""
+    return {"id": row.public_id, "company": row.company_id, "status": row.status, "request": row.request,
+            "output_dir": str(Path(row.output_dir)), "error": row.error, "created_at": row.created_at,
+            "finished_at": row.finished_at}
+
+
 def job_view(job: Job) -> dict[str, Any]:
     with job.lock:
         s = job.state
         status, error = job.status, job.error
     view: dict[str, Any] = {
-        "id": job.id, "status": status, "request": job.request, "output_dir": str(job.output_dir),
+        "id": job.id, "company": job.company, "status": status, "request": job.request, "output_dir": str(job.output_dir),
         "created_at": job.created_at.isoformat(),
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
         "current_agent": current_agent(job), "error": error, "incomplete": job.incomplete,
@@ -206,7 +208,7 @@ def job_view(job: Job) -> dict[str, Any]:
 
 # ---------- default dependencies (the same objects the studio CLI builds) ------------------
 def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> Deps:
-    def build(config: RunConfig) -> StudioDeps:
+    def build(config: RunConfig, ws: Workspace | None = None) -> StudioDeps:
         # Imported here so importing the API needs no keys; settings are read when a run starts.
         from campaignforge.config import get_settings
         from campaignforge.llm.client import client_options
@@ -227,94 +229,150 @@ def default_deps_factory(rag_index: Path, docs_dir: Path, memory_path: Path) -> 
         settings = get_settings()
         provider = build_tool_provider(settings, None)
         client = ToolLLMClient(provider, **client_options(settings), tracker=CostTracker())
-        memory = BrandMemory(memory_path)
-        grounder = BrandGrounder(rag_index, build_embedder(settings, provider), docs_dir=docs_dir,
-                                 memory=memory, copy_mode=config.copy_mode)
-        logo = os.environ.get("CAMPAIGNFORGE_LOGO") or settings.campaignforge_logo
+        own = company_settings(ws)     # empty without a company
+        index, docs, rules = (rag_index, docs_dir, memory_path) if ws is None else (
+            ws.paths.index, ws.paths.docs, ws.paths.memory)
+        memory = BrandMemory(rules)
+        grounder = BrandGrounder(index, build_embedder(settings, provider), docs_dir=docs,
+                                 memory=memory, copy_mode=config.copy_mode, **own.grounder)
+        # A company uses its own logo or none, never the default one.
+        logo = ws.paths.logo if ws is not None else resolve_logo(
+            os.environ.get("CAMPAIGNFORGE_LOGO") or settings.campaignforge_logo)
         log = SearchLog()
         return StudioDeps(client=client, grounder=grounder, memory=memory, search_log=log,
                           image_provider=image_provider(images, settings),
-                          searcher=searcher_from_settings(settings, log=log), logo_path=resolve_logo(logo))
+                          searcher=searcher_from_settings(settings, log=log), logo_path=logo, **own.studio)
     return build
+
+
+def default_embedder() -> Embedder:
+    from campaignforge.company.cli import make_embedder      # needs a key: only when an ingest runs
+    return make_embedder()
 
 
 # ---------- app --------------------------------------------------------------------------
 def create_app(*, build_deps: Deps | None = None, runner: Runner = run_studio,
                outputs_root: Path | None = None, rag_index: Path | None = None,
-               docs_dir: Path | None = None, memory_path: Path | None = None) -> FastAPI:
+               docs_dir: Path | None = None, memory_path: Path | None = None,
+               store_root: Path | None = None, build_embedder: Callable[[], Embedder] = default_embedder) -> FastAPI:
+    """`store_root`: the folder that holds app.db and companies/. Default: outputs/, like the command
+    line, or the folder above an `outputs_root` given here (tests)."""
+    backend = Backend(Path(store_root or (Path(outputs_root).parent if outputs_root else OUTPUTS)))
     outputs_root = Path(outputs_root or os.environ.get("CAMPAIGNFORGE_API_OUTPUTS", "outputs/api"))
     rag_index = Path(rag_index or os.environ.get("CAMPAIGNFORGE_RAG_INDEX", "outputs/rag/index.npz"))
     docs_dir = Path(docs_dir or os.environ.get("CAMPAIGNFORGE_DOCS", "data/brand_docs"))
     memory_path = Path(memory_path or os.environ.get("CAMPAIGNFORGE_MEMORY", "outputs/memory/brand_memory.db"))
     build_deps = build_deps or default_deps_factory(rag_index, docs_dir, memory_path)
 
-    app = FastAPI(title="CampaignForge AI", version="0.7.0",
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        backend.store.interrupt_api_jobs()      # once, before the first request
+        yield
+
+    app = FastAPI(title="CampaignForge AI", version="0.7.0", lifespan=lifespan,
                   description="One prompt -> researched, cited, critiqued campaign kit.")
-    jobs: dict[str, Job] = {}
-    busy = threading.Lock()  # one run at a time
+    jobs: dict[str, Job] = {}       # the one that is running, and any whose end could not be saved
     app.state.jobs = jobs
+    app.add_middleware(CompanyGuard)
+    app.include_router(company_routes(backend, build_embedder))
+
+    # The most specific class wins: NotFound and AlreadyExists are CompanyErrors too.
+    for error, code in ((NotFound, 404), (AlreadyExists, 409), (CompanyError, 422), (SlotBusy, 409), (StoreError, 503)):
+        app.add_exception_handler(error, lambda _, exc, code=code: JSONResponse(
+            status_code=code, content={"detail": str(exc)}))
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": _one_line(exc.errors())})
 
-    def work(job: Job, config: RunConfig) -> None:
+    def work(job: Job, config: RunConfig, ws: Workspace | None) -> None:
+        status, error, missing = "failed", "the campaign stopped unexpectedly", []
         try:
-            deps = build_deps(config)
-            with job.lock:
-                job.status = "running"
-            state = runner(config, deps, on_update=job.update)
+            deps = build_deps(config) if ws is None else build_deps(config, ws)
+            job.update(state := runner(config, deps, on_update=job.update))
             missing = incomplete_stages(state)
-            with job.lock:
-                job.state, job.incomplete = state, missing
-                job.status = "partial" if missing else "done"
+            status, error = "partial" if missing else "done", None
         except Exception as exc:  # noqa: BLE001 - reported to the caller, never raised in the thread
-            with job.lock:
-                job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+            error = f"{type(exc).__name__}: {exc}"
         finally:
-            job.finished_at = datetime.now(timezone.utc)
-            busy.release()
+            end(job, status, error, missing)
+
+    def end(job: Job, status: str, error: str | None, missing: list[str]) -> None:
+        """Save how it ended and free the slot, and only then show it: whoever sees "done" can start the next."""
+        finished = datetime.now(timezone.utc)
+        try:
+            backend.store.finish_campaign(job.id, status, error, finished.isoformat())
+            saved = True
+        except StoreError as exc:
+            saved = False
+            job.notes.append(f"The end of this campaign could not be saved ({exc}). Restart the API before you "
+                             "start another one; it will then be listed as interrupted.")
+        with job.lock:
+            job.status, job.error, job.incomplete, job.finished_at = status, error, missing, finished
+        if saved and (job.state is None or (job.output_dir / "state.json").is_file()):
+            jobs.pop(job.id, None)        # from now on it is read from app.db and its folder
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "busy": busy.locked(), "rag_index": rag_index.is_file()}
+        return {"ok": True, "busy": backend.store.slot() is not None, "rag_index": rag_index.is_file()}
 
     @app.post("/campaigns", status_code=202)
     def create(body: CampaignCreate) -> dict[str, Any]:
+        ws = backend.workspace(body.company) if body.company is not None else None
         request = body.request.strip()
-        job_id = uuid.uuid4().hex[:12]
+        job_id = new_public_id()
         now = datetime.now(timezone.utc)
-        output_dir = outputs_root / f"{now:%Y%m%d-%H%M%S}-{job_id}"
-        try:  # the CLI's preflight, in the CLI's order: nothing reaches an LLM before it passes
-            budget = parse_budget(str(body.budget)) if body.budget is not None else None
-            check_options(budget, body.days)
-            request = request_with_platforms(request, _parse_platforms(body.platforms))
-            check_request(request)
-            check_rag_index(rag_index, docs_dir)
-            config = RunConfig(request=request, budget_usd=float(budget) if budget is not None else None,
-                               duration_days=body.days, do_research=body.research,
-                               max_revision_rounds=body.max_rounds, output_dir=output_dir)
-            notes = prepare_output_dir(output_dir, overwrite=False, now=now)
-        except PreflightError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=_one_line(exc.errors())) from None
-        if not busy.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="a campaign is already running; try again when it finishes")
-        job = Job(id=job_id, request=request, output_dir=output_dir, created_at=now, notes=notes)
+        output_dir = (outputs_root / f"{now:%Y%m%d-%H%M%S}-{job_id}" if ws is None
+                      else new_run_folder(ws, now, job_id))
+        # A company's documents may not change between the check of its index and the start.
+        with backend.changes if ws is not None else nullcontext():
+            if ws is not None:      # first: while its index is being swapped it looks as if it had none
+                backend.check_idle(ws)
+            try:  # the CLI's preflight, in the CLI's order: nothing reaches an LLM before it passes
+                budget = parse_budget(str(body.budget)) if body.budget is not None else None
+                check_options(budget, body.days)
+                request = request_with_platforms(request, _parse_platforms(body.platforms))
+                check_request(request)
+                if ws is None:
+                    check_rag_index(rag_index, docs_dir)
+                elif problem := index_message(ws, index_state(ws)):
+                    raise PreflightError(problem)
+                config = RunConfig(request=request, budget_usd=float(budget) if budget is not None else None,
+                                   duration_days=body.days, do_research=body.research,
+                                   max_revision_rounds=body.max_rounds, output_dir=output_dir)
+                notes = prepare_output_dir(output_dir, overwrite=False, now=now)
+            except PreflightError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail=_one_line(exc.errors())) from None
+            if no_logo := company_settings(ws).no_logo:
+                notes.append(f"{no_logo}.")
+            backend.store.start_campaign(job_id, body.company, request, output_dir, notes, now.isoformat())
+        job = Job(id=job_id, request=request, output_dir=output_dir, created_at=now, notes=notes, company=body.company)
         jobs[job_id] = job
         try:
-            threading.Thread(target=work, args=(job, config), name=f"campaign-{job_id}", daemon=True).start()
-        except Exception:
-            busy.release()
+            threading.Thread(target=work, args=(job, config, ws), name=f"campaign-{job_id}", daemon=True).start()
+        except Exception as exc:
+            end(job, "failed", f"{type(exc).__name__}: {exc}", [])
             raise
-        return {"id": job_id, "status": job.status, "output_dir": str(output_dir)}
+        return {"id": job_id, "status": "running", "output_dir": str(output_dir)}
+
+    @app.get("/campaigns")
+    def list_campaigns(company: str | None = None, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> dict[str, Any]:
+        """Newest first. Without `company`, only the campaigns of the default documents: there is no mixed list."""
+        if company is not None:
+            backend.workspace(company)        # 404 for an unknown one
+        rows = backend.store.campaigns(company)[::-1]
+        return {"campaigns": [row_view(r) for r in rows[:limit]], "total": len(rows)}
 
     def get_job(job_id: str) -> Job:
         job = jobs.get(job_id)
-        if job is None:
+        if job is not None:
+            return job
+        row = backend.store.campaign(job_id)
+        if row is None:
             raise HTTPException(status_code=404, detail=f"no campaign with id {job_id!r}")
-        return job
+        return saved_job(row, backend.root)
 
     @app.get("/campaigns/{job_id}")
     def status(job_id: str) -> dict[str, Any]:

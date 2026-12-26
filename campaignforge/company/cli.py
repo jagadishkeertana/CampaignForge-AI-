@@ -18,9 +18,11 @@ from campaignforge.rag.embeddings import GeminiEmbedder
 from campaignforge.rag.errors import RagError
 from campaignforge.store import DOC_TYPES, AppStore, StoreError
 
-from .uploads import (CompanyError, add_document, names_among, read_words, remove_document, set_logo,
-                      set_words)
-from .workspace import create_company, index_problem, ingest, migrate_zentrova, open_workspace
+from .uploads import CompanyError, add_document, remove_document, set_logo, set_words
+from .workspace import create_company, index_state, ingest, ingest_warnings, migrate_zentrova, open_workspace
+
+_STATES = {"ready": "index up to date", "out_of_date": "index out of date", "not_indexed": "not indexed",
+           "no_documents": "no documents"}
 
 
 def make_embedder():
@@ -55,10 +57,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _state(ws) -> str:
-    problem = index_problem(ws)
-    if problem is None:
-        return "index up to date"
-    return "index out of date" if "out of date" in problem else "not indexed" if "not indexed" in problem else "no documents"
+    return _STATES[index_state(ws).state]
 
 
 def _run(args: argparse.Namespace, embedder_factory) -> int:
@@ -115,12 +114,8 @@ def _run(args: argparse.Namespace, embedder_factory) -> int:
         print(f"Indexed {len(index.chunks)} chunks from {len({c.doc_name for c in index.chunks})} documents "
               f"into {ws.paths.index}")
         print("\n".join(skipped_lines(scan)), end="\n" if scan.skipped else "")
-        if not any(d.doc_type == "facts" for d in ws.store.documents(cid)):
-            print("WARNING: no document has the type facts, so campaigns will have no product claims.")
-        names = names_among(ws.paths, read_words(ws.paths), ws.doc_types)
-        if names:      # the words were set before the document that names the product was added
-            print(f"WARNING: allowed_words.txt holds product or plan names: {', '.join(names)}. Remove them and run "
-                  "set-words again, or uncited lines may name the product.")
+        for warning in ingest_warnings(ws):
+            print(f"WARNING: {warning}")
     return 0
 
 
