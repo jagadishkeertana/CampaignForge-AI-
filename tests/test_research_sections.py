@@ -240,7 +240,7 @@ def eager_turns():
             turn("## Competitors\n- Acme (https://example.com/a)")]
 
 
-@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 5, 0), (True, 8, 5)])
+@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 6, 0), (True, 9, 5)])
 def test_llm_call_budget_per_run(tmp_path, brand, monkeypatch, research_on, llm_calls, searches):
     import campaignforge.tools.search as search_mod
     monkeypatch.setitem(search_mod.build_search_tool.__kwdefaults__, "min_interval_s", 0.0)
@@ -258,7 +258,8 @@ def test_llm_call_budget_per_run(tmp_path, brand, monkeypatch, research_on, llm_
     state = run_studio(RunConfig(request=REQUEST, output_dir=out, do_research=research_on,
                                  max_revision_rounds=0), deps)
     assert state.done
-    # blueprint + writer + one rewrite + critic = 4, and 1 because the fake LinkedIn post is under
-    # 80 words (studio/lengthen.py); research adds only its 3 agent turns
+    # blueprint + writer + one rewrite + critic = 4, and 2 because the fake LinkedIn post is under
+    # 80 words and the fake carousel has 2 body lines (studio/lengthen.py); research adds only its 3
+    # agent turns
     assert writer.calls + critic.calls == llm_calls
     assert len(seen) == searches

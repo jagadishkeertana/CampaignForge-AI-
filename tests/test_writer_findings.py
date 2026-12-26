@@ -62,6 +62,10 @@ def tags(text: str) -> str:
     return f"## Platform trends\n- LinkedIn hashtags: {text}"
 
 
+def writes(prompt):
+    return json.loads(prompt.split("\n\nYour previous")[0])["platforms"]
+
+
 def told(prompt: str) -> list[str]:
     """The findings in one writer request, read from the request itself."""
     return findings_in(json.loads(prompt.split("\n\nYour previous")[0]).get("conversation_context", []))
@@ -222,8 +226,8 @@ def test_brand_memory_rules_apply_in_a_run(tmp_path, brand):  # noqa: F811
     memory.remember(BrandRule(key="banned_word", value="inboxes", statement="Never say inboxes"))
     memory.remember(BrandRule(key="banned_topic", value="pricing", statement="Never mention pricing"))
     state, _, writer, *_ = run(tmp_path, brand, memory=memory, answer=ANSWER.replace("#AcmeTips", "#PricingTips"))
-    # The last request, for a longer YouTube script, has none: only LinkedIn's findings are left.
-    assert [told(p) for p in writer.writer_prompts] == [[TREND, TAGS]] * 3 + [[]]
+    # Only LinkedIn's findings are left, so the requests for a longer carousel and script have none.
+    assert [told(p) for p in writer.writer_prompts] == [[TREND, TAGS]] * 2 + [[], [TREND, TAGS], []]
     reasons = {e.reason.split(":")[0] for e in state.research_excluded}
     assert {"uses a banned word", "mentions a banned topic"} <= reasons
 
@@ -233,7 +237,9 @@ def test_a_requested_feature_without_support_is_filtered_in_a_run(tmp_path, bran
     state, _, writer, *_ = run(tmp_path, brand, answer=answer.replace("#AcmeTips", "#AudioTips"),
                                request="Promote Zentrova Flow's new AI voice-cloning feature on LinkedIn")
     assert "editing audio" in state.research_notes
-    assert writer.writer_prompts and all(told(p) == [TREND, TAGS] for p in writer.writer_prompts)
+    # The carousel's own request has none: these findings are LinkedIn's.
+    assert [told(p) for p in writer.writer_prompts if writes(p) != ["instagram"]] and all(
+        told(p) == ([] if writes(p) == ["instagram"] else [TREND, TAGS]) for p in writer.writer_prompts)
 
 
 # ---------- the writer gets them, in every request ---------------------------------------
@@ -242,10 +248,10 @@ def test_every_writer_request_holds_the_findings(tmp_path, brand):  # noqa: F811
     state, out, writer, *_ = run(tmp_path, brand, critic=critic, max_rounds=1)
     order = [e.node for e in state.events if e.status == "done"]
     assert order.index(NodeName.RESEARCHER) < order.index(NodeName.COPYWRITER) and state.revision_round == 1
-    # draft, its one retry of rejected lines, the longer LinkedIn post, then the revision round
+    # draft, its one retry of rejected lines, the longer carousel and LinkedIn post, then the revision round
     assert len(writer.writer_prompts) >= 4
     for prompt in writer.writer_prompts:
-        assert told(prompt) == [PAIN, TREND, TAGS]
+        assert told(prompt) == ([PAIN] if writes(prompt) == ["instagram"] else [PAIN, TREND, TAGS])
         for never in ("http", "Acme", "Zapier", "fastest", "40%"):
             assert never not in "\n".join(told(prompt))
     # The copy itself is still only what the claim checks accept.
@@ -259,9 +265,10 @@ def test_the_report_records_exactly_what_each_request_held(tmp_path, brand):  # 
     state, out, writer, *_ = run(tmp_path, brand, critic=critic, max_rounds=1)
     rows = report(out)["research_findings_given"]
     assert [(r["round"], r["call"], r["platforms"]) for r in rows] == [
-        (0, "draft", ["linkedin", "instagram", "youtube"]), (0, "longer", ["linkedin"]), (1, "rewrite", ["youtube"])]
-    assert rows[0]["findings"] == rows[1]["findings"] == told(writer.writer_prompts[0]) == [PAIN, TREND, TAGS]
-    assert rows[2]["findings"] == told(writer.writer_prompts[-1]) == [PAIN]       # LinkedIn's are not YouTube's
+        (0, "draft", ["linkedin", "instagram", "youtube"]), (0, "longer", ["instagram"]),
+        (0, "longer", ["linkedin"]), (1, "rewrite", ["youtube"])]
+    assert rows[0]["findings"] == rows[2]["findings"] == told(writer.writer_prompts[0]) == [PAIN, TREND, TAGS]
+    assert rows[1]["findings"] == rows[3]["findings"] == told(writer.writer_prompts[-1]) == [PAIN]   # not LinkedIn's
     assert rows[0]["answer_used"] is True
     assert [g.model_dump(mode="json") for g in state.findings_given] == rows
 

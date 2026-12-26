@@ -33,6 +33,7 @@ HOOK_END_S = 5
 CTA_START_S = 25        # at the latest a few seconds more, when the lines before it need them
 PROOF_MIN_S = 5         # the cited lines together, when there is time to spare
 MAX_CAROUSEL_SLIDES = 7  # app choice: cover + up to 5 content slides + CTA slide
+CAROUSEL_MIN_LINES = 3   # with fewer body lines after the checks, the writer is asked once more (lengthen.py)
 POST_AIM_WORDS, POST_MAX_WORDS = 100, 150   # what the LinkedIn writer is asked for (no hashtags)
 POST_MIN_WORDS = 80     # below this after the checks, the writer is asked once more (lengthen.py)
 

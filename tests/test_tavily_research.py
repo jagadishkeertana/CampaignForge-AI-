@@ -284,7 +284,7 @@ def test_at_most_eight_tavily_requests_per_research_step():
     assert len(opener.requests) == 8 and len(backup.queries) == 8   # 5 model + 3 fallback searches
 
 
-@pytest.mark.parametrize("research_on, llm_calls, tavily", [(False, 5, 0), (True, 8, 5)])
+@pytest.mark.parametrize("research_on, llm_calls, tavily", [(False, 6, 0), (True, 9, 5)])
 def test_llm_calls_per_run_are_unchanged_with_tavily(tmp_path, brand, monkeypatch, research_on, llm_calls, tavily):
     monkeypatch.setitem(search_mod.build_search_tool.__kwdefaults__, "min_interval_s", 0.0)
     opener = Opener(reply(item("Ops tools", "https://example.com/a", "workflow automation")))

@@ -504,8 +504,8 @@ class Studio:
 
     def longer_copy(self, blueprint: CampaignBlueprint, grounding: Grounding, kept: list[Any], request: str,
                     context: list[str] | Callable[[Platform], list[str]]) -> tuple[CampaignBlueprint, Grounding]:
-        """Right after the claim checks: a LinkedIn post or YouTube script under its minimum is asked for
-        once more (studio/lengthen.py), at most once per platform per run. `kept`: the briefs that were
+        """Right after the claim checks: a LinkedIn post, YouTube script or Instagram carousel under its
+        minimum is asked for once more (studio/lengthen.py), at most once per platform per run. `kept`: the briefs that were
         not written now. `context`: the writer context, or a function that gives it per platform."""
         for platform in TARGETS:
             if platform in self._extended | self.keep_short or not needs_longer_copy(platform, blueprint, grounding):

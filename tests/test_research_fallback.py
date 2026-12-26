@@ -197,7 +197,7 @@ def test_at_most_five_model_searches_plus_three_fallbacks():
     assert len(model_queries) == 5 and len(web.queries) - len(model_queries) == 3
 
 
-@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 5, 0), (True, 8, 8)])
+@pytest.mark.parametrize("research_on, llm_calls, searches", [(False, 6, 0), (True, 9, 8)])
 def test_llm_calls_per_run_are_unchanged_when_every_search_is_empty(
         tmp_path, brand, monkeypatch, research_on, llm_calls, searches):
     import campaignforge.tools.search as search_mod

@@ -329,8 +329,9 @@ Click and lead figures are estimates, not results.
   competitors. Some harmless lines are dropped too.
 - **The effect of research on copy quality is not measured.** The benchmarks ran before this change.
 - **Copy can still come out short.** The lengths are targets for the writer, not guarantees, and the claim
-  checks remove lines. Below 45 spoken words (YouTube) or 80 words (LinkedIn) the writer gets one extra
-  attempt per platform, used only if it is longer and no worse. It is skipped when a revise asks for shorter
+  checks remove lines. Below 45 spoken words (YouTube), 80 words (LinkedIn) or 3 body lines (Instagram) the
+  writer gets one extra attempt per platform, used only if it is longer and no worse. The benchmarks ran before
+  the Instagram attempt was added, so they measure neither its copy nor its extra LLM call. It is skipped when a revise asks for shorter
   copy. A 30-second script can still have silent gaps, and a LinkedIn post can stay under 100 words.
 - **Script times are whole seconds at an assumed 2.5 words per second.** A script close to 75 words may not
   fit once every part is rounded up; the critic then names the part that is too long, as advice.
@@ -339,7 +340,9 @@ Click and lead figures are estimates, not results.
   scheduled for the same slot and nothing warns you. Review each run with its own `--output-dir`.
 - **Company workspaces are command line only for now.** The API, Proof Desk and Streamlit still use the default documents.
 - **Without `--company`, fallback calls to action assume a workflow product**, such as "Book a workflow demo". With
-  `--company` they are neutral ("Book a demo for your team"), but the critic's prompt still shows workflow examples.
+  `--company` the call to action names something from its own post ("Book a call about desk booking") when code
+  finds a clear topic there, using the company's allowed words, and the checks accept it. Otherwise it stays general
+  ("Book a call about your team"). The critic's prompt still shows workflow examples.
 - **Gemini 503s lower quality.** After its retries, the run finishes with template copy or without the
   rejected lines, and says so in a warning.
 
@@ -349,7 +352,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**2634 tests passed on 2026-12-25** on Windows: every test file once, split over 8 parallel pytest processes.
+**2705 tests passed on 2026-12-25** on Windows: every test file once, split over 10 parallel pytest processes.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

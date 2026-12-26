@@ -106,10 +106,12 @@ def test_repeated_broken_ctas_are_replaced(brand, mode):  # noqa: F811
     assert {e.text for e in result.excluded if e.where.endswith(" cta")} >= set(LIVE.values())
 
 
-def test_the_writer_gets_examples_of_the_brands_own_action(brand):  # noqa: F811
+def test_the_writer_is_told_to_name_something_from_the_post(brand):  # noqa: F811
     _, _, payloads = ground(brand, GOOD)
     given = payloads[0]["call_to_action"]
-    assert given["examples"] == neutral_cta_versions("Book a demo") and str(CTA_MAX_CHARS) in given["rule"]
+    # No finished examples: the live run of 2026-12-25 13:09 copied three of them word for word.
+    assert given["shapes"] == ["Book a TOPIC demo"] and str(CTA_MAX_CHARS) in given["rule"]
+    assert "that platform's own headline or body" in given["rule"] and not set(neutral_cta_versions("Book a demo")) & set(given)
 
 
 def test_without_company_the_writer_step_is_unchanged(brand):  # noqa: F811

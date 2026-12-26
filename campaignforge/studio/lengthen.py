@@ -1,7 +1,8 @@
-"""One more try at a YouTube script or a LinkedIn post that the claim checks left too short.
+"""One more try at a YouTube script, a LinkedIn post or an Instagram carousel that the claim checks
+left too short.
 
-The checks delete lines, so a script can end far below its 30 seconds, and a post far below the
-100 words asked for, although the writer wrote enough. The critic's "Lengthen the voiceover" fix
+The checks delete lines, so a script can end far below its 30 seconds, a post far below the 100 words
+asked for, and a carousel with two body lines, although the writer wrote enough. The critic's "Lengthen the voiceover" fix
 does not start a revision when the post passes, so the copywriting step asks once more itself: one
 writer call per platform, through the same checks. The new version is used whole or not at all,
 each with its own evidence.
@@ -18,9 +19,10 @@ from campaignforge.rag.pipeline import (SAFE_BODY, SAFE_CTA, SAFE_DESCRIPTION, S
 from campaignforge.revise import _sub_blueprint
 from campaignforge.schemas.blueprint import CampaignBlueprint, CreativeBrief, Platform
 from campaignforge.rag.screen import normalise
-from campaignforge.studio.formats import (POST_AIM_WORDS, POST_MAX_WORDS, POST_MIN_WORDS, POST_STRUCTURE,
-                                          SCRIPT_AIM_WORDS, SCRIPT_MAX_WORDS, SCRIPT_MIN_WORDS, build_deliverable,
-                                          linkedin_words, split_post)
+from campaignforge.studio.formats import (CAROUSEL_MIN_LINES, MAX_CAROUSEL_SLIDES, POST_AIM_WORDS,
+                                          POST_MAX_WORDS, POST_MIN_WORDS, POST_STRUCTURE, SCRIPT_AIM_WORDS,
+                                          SCRIPT_MAX_WORDS, SCRIPT_MIN_WORDS, build_deliverable, linkedin_words,
+                                          split_post)
 
 
 class _OneCall:
@@ -41,6 +43,16 @@ def spoken_words(brief: CreativeBrief) -> int:
     return build_deliverable(brief).script_words
 
 
+def body_lines(brief: CreativeBrief) -> int:
+    """The body lines that survived the checks: a repeated line once, the template line never."""
+    return len({normalise(line) for line in split_post(brief.primary_text).body} - {normalise(SAFE_BODY)})
+
+
+def body_slides(brief: CreativeBrief) -> int:
+    """The body lines that get a slide: with many product lines, the last ones do not fit."""
+    return sum(slide.source is None for slide in build_deliverable(brief).slides[1:-1])   # no cover, no CTA
+
+
 @dataclass(frozen=True)
 class _Target:
     """What "too short" means on one platform, and how the longer version is asked for."""
@@ -54,6 +66,15 @@ class _Target:
 
 
 TARGETS = {
+    Platform.INSTAGRAM: _Target(
+        "carousel", "body line(s)", "longer_carousel", body_lines, CAROUSEL_MIN_LINES,
+        "Your Instagram carousel has only {words} body line(s) after the checks, too few to tell a story. Write the "
+        "complete Instagram copy again with 3 to 4 body lines, one slide each: one sentence of 6 to 12 words and one "
+        "idea each. Add 1 to 2 claims, not fewer than the checked version has. The carousel holds "
+        f"{MAX_CAROUSEL_SLIDES} slides with the cover and the call to action, so write at most "
+        f"{MAX_CAROUSEL_SLIDES - 2} body lines and claims together; a fact listed in fact_ids takes a slide too. "
+        "Never pad and never repeat an idea. A line with a word from never_in_uncited_lines is deleted and makes "
+        "the carousel short again."),
     Platform.LINKEDIN: _Target(
         "post", "words", "longer_post", linkedin_words, POST_MIN_WORDS,
         "Your LinkedIn post has only {words} words after the checks, too few to develop an argument. Write the "
@@ -149,8 +170,13 @@ def extend_copy(platform: Platform, grounder: BrandGrounder, client: Any, bluepr
         return keep_first(f"the second had {after}, more than fit in the video")
     if templates:
         return keep_first(f"the second lost its own {', '.join(sorted(templates))} in the checks")
-    if platform == Platform.LINKEDIN:   # the whole text is read, so more words may not hide a worse post
-        if len(_facts(trial, name)) < len(_facts(grounding, name)):
+    if platform == Platform.INSTAGRAM and body_slides(new) <= body_slides(brief):
+        return keep_first("no more of its lines fit in the slides")
+    if platform != Platform.YOUTUBE:   # the whole text is read, so more words may not hide a worse post
+        needed = len(_facts(grounding, name))
+        if platform == Platform.INSTAGRAM:   # 3 body lines leave room for 2 product lines
+            needed = min(needed, MAX_CAROUSEL_SLIDES - 2 - CAROUSEL_MIN_LINES)
+        if len(_facts(trial, name)) < needed:
             return keep_first("the second cited fewer facts")
         if _repeats(new) > _repeats(brief):
             return keep_first("the second repeated a line")

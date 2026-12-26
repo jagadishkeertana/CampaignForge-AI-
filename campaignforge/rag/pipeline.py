@@ -25,7 +25,7 @@ from .facts import (BRAND, FACTS, PLAYBOOK, BrandRules, Fact, blocked_names, chu
 from .ingest import load_folder, split_sentences
 from .keep import Keep, covered
 from .screen import has_emoji, normalise, normalise_copy, screen, strip_emoji
-from .cta import unfinished_reason
+from .cta import Topic, field_words, names_part_of, topic_ctas, topics, unfinished_reason
 from .store import HybridIndex
 from .topics import find_banned_topic, priced_plan_names
 from .vocabulary import EXECUTIVE_WORDS, VOCABULARY
@@ -59,6 +59,7 @@ SAFE_CTAS = {"linkedin": "Plan your team workflow", "instagram": "Explore your t
 # product category. Same rules and tests as SAFE_CTAS.
 NEUTRAL_CTAS = {"linkedin": "Plan your next step", "instagram": "Explore what fits your team",
                 "youtube": "Map your team goals"}
+NEUTRAL_CTA_VERBS = {"linkedin": "Plan", "instagram": "Explore", "youtube": "Map"}   # with a topic
 _CTA_ORDER = {"linkedin": (0, 1, 2, 3), "instagram": (1, 2, 0, 3), "youtube": (2, 0, 1, 3)}
 
 
@@ -595,10 +596,14 @@ class BrandGrounder:
             payload["product_names"] = sorted(checker.blocked | result.names)
             if self._neutral_ctas:
                 payload["call_to_action"] = {
-                    "rule": f"A complete English phrase of at most {CTA_MAX_CHARS} characters. Never leave out "
-                            "'your' or 'the' to make it fit: choose a shorter phrase instead.",
-                    "examples": [c for c in self._cta_pool(result.rules.preferred_cta)
-                                 if self._cited_reason(c, [], "", result, checker, cta=True) is None]}
+                    "rule": "On each platform the call to action names one concrete thing from that platform's own "
+                            "headline or body lines, not only 'your team', 'your goals' or 'your project'. This "
+                            "comes before the examples in your instructions. It is a complete English phrase of at "
+                            f"most {CTA_MAX_CHARS} characters. Never leave out 'your' or 'the' to make it fit: "
+                            "choose a shorter phrase instead."}
+                shape = topic_ctas(result.rules.preferred_cta, [Topic("TOPIC", "TOPIC", True)], "Plan")
+                if shape:
+                    payload["call_to_action"]["shapes"] = shape
             if rejections:
                 payload["previous_rejections"] = rejections
         if result.rules.tone:
@@ -753,6 +758,30 @@ class BrandGrounder:
             notes.append(f"{name}: no specific call to action passed the copy checks; "
                          f"the generic {preferred or SAFE_CTA!r} was used.")
         return chosen, " ".join(notes) or None
+
+    def _concrete_cta(self, cta: str, name: str, post: list[str], result: Grounding,
+                      checker: CopyChecker | None, taken: set[str] | None) -> str:
+        """Company runs: `cta` when it names something from its own post, else the brand's action with
+        a topic of the post ("Book a call about desk booking") that passes the checks and that no other
+        platform uses. `cta` again when there is none."""
+        if names_part_of(cta, post):
+            return cta
+        identity = next((f.text for f in [result.anchor, *result.facts]
+                         if f is not None and not f.negated and _IDENTITY.match(f.text)), "")
+        found = topics(post, field_words(self._extra_words(), identity))
+        taken = taken if taken is not None else set()
+        found.sort(key=lambda t: any(t.one in key for key in taken))      # one nobody uses yet comes first
+        preferred = result.rules.preferred_cta
+        if preferred and self._line_reason(preferred, name, result, checker, cta=True):
+            preferred = None
+        for option in topic_ctas(preferred, found, NEUTRAL_CTA_VERBS.get(name, "Plan")):
+            if (len(option) <= CTA_MAX_CHARS and cta_key(option) not in taken
+                    and self._line_reason(option, name, result, checker, cta=True) is None):
+                taken.add(cta_key(option))
+                result.warnings.append(f"{name}: the call to action {cta!r} named nothing from the post, "
+                                       f"so {option!r} was used.")
+                return option
+        return cta
 
     def _platform(self, brief, copy: PlatformCopy | None, result: Grounding,
                   checker: CopyChecker | None = None, taken: set[str] | None = None) -> dict[str, str]:
@@ -921,6 +950,8 @@ class BrandGrounder:
                 result.exclude(f"{name} hashtag", tag, reason + (after_retry if checker else ""))
             elif f"#{word}" not in tags and len(tags) < limit:
                 tags.append(f"#{word}")
+        if self._neutral_ctas:
+            cta = self._concrete_cta(cta, name, [headline, *lines], result, checker, taken)
         if tags:
             lines.append(" ".join(tags))
 
