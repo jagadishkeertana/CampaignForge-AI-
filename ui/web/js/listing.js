@@ -5,7 +5,7 @@
 export const DEFAULT_VIEW = { query: '', status: 'all', sort: 'newest' };
 
 export const STATUS_FILTERS = [['all', 'All statuses'], ['running', 'Running'], ['done', 'Complete'],
-  ['partial', 'Incomplete'], ['failed', 'Failed'], ['unscored', 'Not scored']];
+  ['partial', 'Incomplete'], ['failed', 'Failed'], ['interrupted', 'Interrupted'], ['unscored', 'Not scored']];
 export const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['lowest', 'Lowest platform score']];
 
 export const isFiltered = (view) => Boolean(view.query.trim()) || view.status !== 'all';

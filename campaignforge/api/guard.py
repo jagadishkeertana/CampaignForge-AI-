@@ -1,11 +1,12 @@
-"""Checks on /companies requests that must happen before the body is read.
+"""Checks on requests that must happen before the body is read.
 
-* Size: once an upload has sent more than its limit, nothing more of it is kept, so a huge file never
+* Size: once an upload to /companies has sent more than its limit, nothing more of it is kept, so a huge file never
   fills the disk (the form parser would first write all of it to a temporary file). What still
   arrives is thrown away, up to DISCARD times the limit, because a client that is cut off while it
   sends only sees a broken connection and not the message. Beyond that it is cut off.
-* Origin: the API has no login, and a browser lets any website post a form to localhost. A change
-  sent by a page of another site is refused; programs such as curl send no Origin.
+* Origin: the API has no login, and a browser lets any website post a form to localhost. On every
+  path, a request that can change something or start a paid run (any method but GET, HEAD and
+  OPTIONS) is refused when a page of another site sent it; programs such as curl send no Origin.
 """
 from __future__ import annotations
 
@@ -33,14 +34,13 @@ class CompanyGuard:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not re.match(r"/companies(/|$)", scope["path"]) \
-                or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         origin = headers.get("origin")
         if origin is not None and urlsplit(origin).netloc.lower() != headers.get("host", "").lower():
-            await _refuse(403, "changes to a company cannot be sent from another website")(scope, receive, send)
+            await _refuse(403, "this request cannot be sent from another website")(scope, receive, send)
             return
         upload = _UPLOAD.fullmatch(scope["path"])
         if upload is None:

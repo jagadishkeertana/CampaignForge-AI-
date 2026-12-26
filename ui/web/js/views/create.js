@@ -1,9 +1,10 @@
 import { announce, arrive, h } from '../dom.js';
-import { createCampaign, getHealth, recent, remember } from '../api.js';
+import { createCampaign, getHealth } from '../api.js';
+import { indexNote } from '../companies.js';
 import { MAX_CHARS, checkBudget, checkDays, checkRequest, lengthOf } from '../checks.js';
-import { fieldError } from '../format.js';
+import { companyHref, fieldError } from '../format.js';
 
-const EXAMPLE = 'Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube';
+const exampleFor = (product) => `Launch a 2-week lead-gen campaign for ${product} across LinkedIn, Instagram and YouTube`;
 const PAUSE_MS = 600;      // how long typing must stop before a field is checked
 const PLATFORMS = [
   ['LinkedIn', 'Post and a 1200×628 banner'],
@@ -16,9 +17,17 @@ const HINT = {
   days: 'From 1 to 90. Blank = length in your request, else 14 days.',
 };
 // Kept while the page is open, so looking at another campaign does not lose a half-written brief.
-const draft = { request: '', platforms: [], budget: '', days: '', max_rounds: '2', research: true };
+// One draft per company, so a brief written for one is never sent for another. '' is the default documents.
+const drafts = new Map();
+const draftOf = (key) => {
+  if (!drafts.has(key)) drafts.set(key, { request: '', platforms: [], budget: '', days: '', max_rounds: '2', research: true });
+  return drafts.get(key);
+};
 
-export function createView() {
+/** `company`: what GET /companies/<id> answers; nothing for the default documents. */
+export function createView(company = null) {
+  const draft = draftOf(company?.id ?? '');
+  const EXAMPLE = exampleFor(company?.name ?? 'Zentrova Flow');
   const message = h('div', { role: 'alert' });
   const submit = h('button', { class: 'btn', type: 'submit', id: 'create', form: 'brief' }, 'Create campaign');
   const plan = h('dl', { class: 'plan' });
@@ -56,7 +65,7 @@ export function createView() {
     const briefed = Boolean(draft.request.trim());
     if (!health || noted === briefed) return;
     noted = briefed;
-    system.replaceChildren(...systemNotes(health, briefed));
+    system.replaceChildren(...systemNotes(health, briefed, company));
   }
   function summarise() {
     const budget = draft.budget.trim();
@@ -144,6 +153,7 @@ export function createView() {
     const bad = Object.keys(fields).filter((name) => !check(name));
     if (bad.length) { fields[bad[0]].focus(); return; }
     const payload = { request: draft.request.trim(), max_rounds: Number(draft.max_rounds), research: draft.research };
+    if (company) payload.company = company.id;
     if (draft.budget.trim()) payload.budget = draft.budget.trim();
     if (draft.days) payload.days = Number(draft.days);
     if (draft.platforms.length) payload.platforms = draft.platforms;
@@ -152,7 +162,6 @@ export function createView() {
     submit.textContent = 'Checking your brief…';
     try {
       const made = await createCampaign(payload);
-      remember({ ...made, request: payload.request, created_at: new Date().toISOString() });
       draft.request = '';
       announce('Campaign started');
       if (form.isConnected) location.hash = `#/c/${made.id}/overview`;
@@ -172,22 +181,25 @@ export function createView() {
   summarise();
 
   return h('div', {},
-    h('div', { class: 'page-head' }, h('h1', {}, 'New campaign')),
+    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'New campaign'),
+      company ? h('p', { class: 'muted' }, `For ${company.name}`) : null)),
     h('div', { class: 'create' }, form,
       h('aside', { class: 'create__side', 'aria-label': 'Your campaign settings' }, h('h2', {}, 'Your campaign'), plan, system, message, submit)));
 }
 
-function systemNotes(s, briefed) {
+function systemNotes(s, briefed, company) {
   const notes = [];
-  if (!s.rag_index) {
+  if (company) {
+    const note = indexNote(company);
+    if (note) notes.push(note);
+  } else if (!s.rag_index) {
     notes.push(h('p', { class: 'note note--error' }, 'The brand document index is missing, so campaigns cannot start. Submit the form to see the command that builds it.'));
   }
   if (s.busy) {
-    const last = recent()[0];
-    notes.push(h('p', { class: 'note' }, 'Another campaign is running. A new one can start when it finishes. ',
-      last ? h('a', { href: `#/c/${last.id}/overview` }, 'Open your latest campaign') : null));
+    notes.push(h('p', { class: 'note' }, 'Another campaign is running, or an index is being built. A new campaign can start when that finishes. ',
+      h('a', { href: companyHref(company?.id) }, company ? `See the campaigns of ${company.name}` : 'See your campaigns')));
   }
   if (!notes.length) notes.push(h('p', { class: 'muted' },
-    `${briefed ? 'Ready to start.' : 'Write a brief to start.'} Product claims come only from your indexed brand documents.`));
+    `${briefed ? 'Ready to start.' : 'Write a brief to start.'} Product claims come only from ${company ? `the indexed documents of ${company.name}` : 'your indexed brand documents'}.`));
   return notes;
 }

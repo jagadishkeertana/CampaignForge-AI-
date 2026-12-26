@@ -1,9 +1,9 @@
-# CampaignForge AI: API (FastAPI, port 8000) and UI (Streamlit, port 8501) in one image.
+# CampaignForge AI: API and Proof Desk (FastAPI, port 8000) and Streamlit (port 8501) in one image.
 # Keys are never baked in: .env is excluded by .dockerignore; pass it at run time with --env-file.
 #
 #   docker build -t campaignforge .
-#   docker run --rm --env-file .env -p 8000:8000 -v %cd%\outputs:/app/outputs campaignforge
-#   (UI: add  -p 8501:8501  and the streamlit command; docker-compose.yml runs both)
+#   docker run --rm --env-file .env -p 127.0.0.1:8000:8000 -v %cd%\outputs:/app/outputs campaignforge
+#   (Streamlit: add  -p 127.0.0.1:8501:8501  and the streamlit command; docker-compose.yml runs both)
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -37,4 +37,6 @@ EXPOSE 8000 8501
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)" || exit 1
 
-CMD ["python", "-m", "uvicorn", "campaignforge.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# One process on purpose: no --workers and no --reload. The API runs one job at a time and keeps its live
+# progress in memory; at a start it marks the jobs of an earlier process as interrupted.
+CMD ["python", "-m", "uvicorn", "ui.server:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -8,7 +8,19 @@ export const AGENTS = [
 ];
 export const agentName = (key) => AGENTS.find(([k]) => k === key)?.[1] ?? key;
 export const isRunning = (c) => c.status === 'queued' || c.status === 'running';
-export const STATUS = { queued: 'Queued', running: 'Running', done: 'Complete', partial: 'Incomplete', failed: 'Failed' };
+export const STATUS = { queued: 'Queued', running: 'Running', done: 'Complete', partial: 'Incomplete', failed: 'Failed', interrupted: 'Interrupted' };
+
+/** A page of one company, or of the default documents when `company` is null: '' (campaigns), 'new' or 'setup'. */
+export const companyHref = (company, page = '') => (company ? `#/co/${encodeURIComponent(company)}/${page}` : `#/${page}`);
+export const INDEX_STATE = { no_documents: 'No documents', not_indexed: 'Not indexed', out_of_date: 'Out of date', ready: 'Ready' };
+export const DOC_STATUS = { indexed: 'Indexed', not_indexed: 'Not indexed', missing: 'File missing' };
+export const DOC_TYPES = {
+  facts: ['Product facts', 'The only type that product claims may come from.'],
+  brand: ['Brand guide', 'Style and voice rules.'],
+  playbook: ['Playbook', 'Past campaigns.'],
+  other: ['Other', 'Never quoted.'],
+};
+export const chunksText = (job) => (job.chunks_total ? `${job.chunks_done} of ${job.chunks_total} chunks` : 'reading the documents');
 
 export const money = (n) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 export const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

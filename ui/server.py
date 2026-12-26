@@ -3,8 +3,8 @@
     .venv\\Scripts\\python -m uvicorn ui.server:app --port 8000      then open http://localhost:8000
 
 The API keeps its routes, contracts and /docs: this file only adds static files under /app and
-a redirect from /. One process serves both on purpose: campaigns live in the API's memory, and
-one origin needs no CORS. Streamlit keeps working against the same port.
+a redirect from /. One process serves both on purpose: one origin needs no CORS, and the API must be
+one process anyway (one job at a time, with its live progress in memory). Streamlit keeps working against the same port.
 """
 from __future__ import annotations
 

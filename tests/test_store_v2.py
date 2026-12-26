@@ -230,12 +230,17 @@ def test_after_a_restart_only_the_apis_own_jobs_are_interrupted(store):
     store.finish_campaign("old", "done", None, AT)
     start(store, "mine", "a")
     assert store.interrupt_api_jobs() == 1 and store.slot() is None
-    assert (store.campaign("mine").status, store.campaign("mine").finished_at) == ("interrupted", None)
+    mine = store.campaign("mine")
+    assert mine.status == "interrupted" and mine.finished_at == mine.updated_at != AT       # the restart
+    assert store.campaign("old").finished_at == AT           # a finished campaign keeps its own time
     assert "Start it again" in store.campaign("mine").error and store.campaign("old").status == "done"
     assert [c.status for c in store.campaigns("a") if c.id == cli] == ["running"]
     store.start_ingest("b")
     assert store.interrupt_api_jobs() == 1
-    assert store.ingest("b").status == "interrupted" and store.interrupt_api_jobs() == 0
+    job = store.ingest("b")
+    assert job.status == "interrupted" and job.finished_at and job.finished_at >= job.started_at
+    assert store.interrupt_api_jobs() == 0 and store.ingest("b") == job
+    assert [c.finished_at for c in store.campaigns("a") if c.id == cli] == [None]
 
 
 def test_the_default_campaigns_and_each_companys_are_separate_lists(store):

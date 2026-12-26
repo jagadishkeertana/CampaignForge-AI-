@@ -20,25 +20,32 @@ async function call(path, options) {
 }
 
 const id = encodeURIComponent;
+const post = (payload) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+const upload = (fields) => {          // the browser writes the multipart header itself
+  const body = new FormData();
+  for (const [name, value] of Object.entries(fields)) body.append(name, value);
+  return { method: 'POST', body };
+};
+
 export const getHealth = () => call('/health');
 export const getCampaign = (campaign) => call(`/campaigns/${id(campaign)}`);
-export const createCampaign = (payload) => call('/campaigns', {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-});
+export const createCampaign = (payload) => call('/campaigns', post(payload));
 export const bannerUrl = (campaign, name) => `/campaigns/${id(campaign)}/banners/${id(name)}`;
 export const kitUrl = (campaign) => `/campaigns/${id(campaign)}/kit`;
 
-// The API has no "list campaigns" route, so this browser remembers the ones it started or opened.
-const KEY = 'campaignforge.recent';
-export function recent() {
-  try {
-    const list = JSON.parse(localStorage.getItem(KEY));
-    return Array.isArray(list) ? list.filter((c) => typeof c?.id === 'string') : [];
-  } catch { return []; }
+/** Newest first, of one company, or of the default documents when `company` is null. Never of both. */
+export function getCampaigns(company, limit) {
+  const query = new URLSearchParams({ limit, ...(company ? { company } : {}) });
+  return call('/campaigns' + `?${query}`);
 }
-export function remember({ id: campaign, request, output_dir, created_at }) {
-  save([{ id: campaign, request, output_dir, created_at }, ...recent().filter((c) => c.id !== campaign)]
-    .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)).slice(0, 12));
-}
-export function forget(campaign) { save(recent().filter((c) => c.id !== campaign)); }
-function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* private mode: no history */ } }
+
+export const getCompanies = () => call('/companies');
+export const createCompany = (name) => call('/companies', post({ name }));
+export const getCompany = (company) => call(`/companies/${id(company)}`);
+export const addDocument = (company, file, type) => call(`/companies/${id(company)}/documents`, upload({ file, type }));
+export const documentUrl = (company, doc) => `/companies/${id(company)}/documents/${id(doc)}`;
+export const removeDocument = (company, doc) => call(documentUrl(company, doc), { method: 'DELETE' });
+export const logoUrl = (company) => `/companies/${id(company)}/logo`;
+export const setLogo = (company, file) => call(logoUrl(company), upload({ file }));
+export const setAllowedWords = (company, file) => call(`/companies/${id(company)}/allowed-words`, upload({ file }));
+export const startIngest = (company) => call(`/companies/${id(company)}/ingest`, { method: 'POST' });

@@ -195,22 +195,57 @@ you change `--max-posts`):
 python -m uvicorn ui.server:app --port 8000
 ```
 
-This serves the API and Proof Desk at http://localhost:8000. For Streamlit, leave it running and open a
-second terminal:
+This serves the API and Proof Desk at http://localhost:8000. Start it as one process (no `--workers`), and one
+per `outputs` folder. For Streamlit, leave it running and open a second terminal:
 
 ```cmd
 .venv\Scripts\activate
 python -m streamlit run ui\streamlit_app.py
 ```
 
-**Docker** (API on port 8000, Streamlit on port 8501). First stop anything using port 8501 or 8000, such
+**Companies in the browser.** In Proof Desk, open **Companies**, add one, then on its page:
+
+1. Add its PDFs, each with a type (product facts, brand guide, playbook or other). Product claims can only come from
+   product facts. A PDF must hold real text; a scan is refused.
+2. Add a logo (PNG or JPEG) and a text file of allowed words, if you want them.
+3. Press **Build the index**. The page shows the progress. This calls Gemini, and is needed again after a
+   document is added or removed; until then the page says that the index is out of date.
+4. Press **New campaign**. The company chosen at the top of the page is part of the address (`#/co/ID/`), so two
+   tabs can show two companies.
+
+Streamlit has the same company list for starting and reading campaigns; uploads are in Proof Desk only. Brand
+rules, revisions and approving posts are still command line only. Without a company, both work as before.
+
+**API.** `http://localhost:8000/docs` lists every endpoint. The ones for companies and saved campaigns:
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /companies`, `POST /companies` | List the companies; create one from `{"name": "Acme Tools"}` |
+| `GET /companies/ID` | Its documents, logo, allowed words, and the state and progress of its index |
+| `POST /companies/ID/documents` | Upload a PDF (form fields `file` and `type`) |
+| `GET`, `DELETE /companies/ID/documents/N` | Open or remove a document |
+| `GET`, `POST /companies/ID/logo` | Read or replace the logo |
+| `POST /companies/ID/allowed-words` | Replace the allowed words with a text file |
+| `POST /companies/ID/ingest` | Build the index in the background |
+| `POST /campaigns` | Takes an optional `"company": "ID"` |
+| `GET /campaigns?company=ID` | The company's campaigns, newest first; without `company`, those of the default documents |
+
+One campaign or index build runs at a time; a second one gets 409. Campaigns are listed in `outputs\app.db`, so they
+are still there after a restart. One that was running when the API stopped is marked interrupted.
+
+**No login.** Anyone who can reach the server can read, change and run every company, so it is for a demo or
+internal use only. Keep it on your own computer, as the commands here do. Requests sent by pages of other
+websites are refused, which is not a replacement for a login.
+
+**Docker** (API and Proof Desk on port 8000, Streamlit on port 8501, both open to this computer only). First stop anything using port 8501 or 8000, such
 as the two commands above, and build the brand index, because `outputs\` is mounted into the container.
 
 ```cmd
 docker compose up --build
 ```
 
-Keys are read from `.env` at run time and are not copied into the image. Docker runs Streamlit, not Proof Desk.
+Keys are read from `.env` at run time and are not copied into the image. The companies, their documents and
+`app.db` are in the mounted `outputs\` too. Do not run the API outside Docker on the same folder at the same time.
 
 ## 4. Evaluation
 
@@ -338,7 +373,16 @@ Click and lead figures are estimates, not results.
 - **Each run has its own publish queue.** It is `publish_queue.db` in the run's folder, for a company too. A queue
   holds one post per platform and time, but only within that run: two campaigns of the same company can be
   scheduled for the same slot and nothing warns you. Review each run with its own `--output-dir`.
-- **Company workspaces are command line only for now.** The API, Proof Desk and Streamlit still use the default documents.
+- **There is no login.** Everyone who can reach the API or a UI can use every company: demo or internal use only.
+- **A crashed command-line run stays "running" in the campaign list.** The API marks only its own campaigns as
+  interrupted when it starts, because a command-line run may still be going.
+- **One API process per `outputs` folder.** A second one marks the first one's running jobs as interrupted.
+- **The command line does not wait for the API.** It ignores the one-job limit, so do not run or change a company
+  from the command line while the API works on it.
+- **If `app.db` cannot be written when a job ends, no other job can start** until the API is restarted. The
+  campaign says so.
+- **The CLI records only company runs in `app.db`; default CLI runs don't appear in the campaign list.** Runs made
+  before the list existed don't either; their files are still in their folders.
 - **Without `--company`, fallback calls to action assume a workflow product**, such as "Book a workflow demo". With
   `--company` the call to action names something from its own post ("Book a call about desk booking") when code
   finds a clear topic there, using the company's allowed words, and the checks accept it. Otherwise it stays general
@@ -352,7 +396,7 @@ Click and lead figures are estimates, not results.
 python -m pytest -q
 ```
 
-**2705 tests passed on 2026-12-25** on Windows: every test file once, split over 10 parallel pytest processes.
+**2822 tests passed on 2026-12-27** on Windows: every test file once, split over 10 parallel pytest processes.
 
 All tests run offline with fakes: no keys, no network, no cost. The traceability documents map each
 requirement to its code and tests: [Pillar 5](docs/PILLAR5_TRACEABILITY.md),

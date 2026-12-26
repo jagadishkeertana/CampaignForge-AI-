@@ -51,11 +51,42 @@ def kit_bytes(job_id: str, finished_at: str) -> bytes:  # finished_at: a new run
     return r.content
 
 
+def list_companies() -> list[dict]:
+    """The companies of the API, asked again after 30 s: the page itself reruns every 2 s. When the
+    API does not answer, the last list stays, so a chosen company is never swapped for the default."""
+    asked, found = st.session_state.get("companies", (0.0, []))
+    if time.time() - asked < 30:
+        return found
+    try:
+        r = api_get("/companies")
+        r.raise_for_status()
+        found = r.json()["companies"]
+    except (requests.RequestException, ValueError, KeyError):
+        return found
+    st.session_state["companies"] = (time.time(), found)
+    return found
+
+
+# ---------- company ----------------------------------------------------------------------
+companies = {c["id"]: c for c in list_companies()}
+company = None              # the default documents
+if companies:               # until the first company exists the page looks as it always did
+    company = st.selectbox("Company", [None, *companies], format_func=lambda i: companies[i]["name"] if i else "Default documents")
+    st.caption("Add companies, documents, logos and allowed words, and build an index, in Proof Desk.")
+    if company and companies[company]["index"] != "ready":
+        st.warning(f"{companies[company]['name']} cannot start a campaign: " + {
+            "no_documents": "it has no documents.", "not_indexed": "its documents are not indexed yet.",
+            "out_of_date": "its index is out of date.",
+        }.get(companies[company]["index"], "its index is not ready.") + " Open its Documents page in Proof Desk.")
+# One form and one running campaign per company, so nothing typed or shown for one appears for another.
+job_key = f"job_id:{company}" if company else "job_id"
+
 # ---------- form -------------------------------------------------------------------------
-with st.form("campaign"):
+with st.form(f"campaign:{company}" if company else "campaign"):
+    product = companies[company]["name"] if company else "Zentrova Flow"
     request = st.text_area(
         "Campaign request",
-        "Launch a 2-week lead-gen campaign for Zentrova Flow across LinkedIn, Instagram and YouTube",
+        f"Launch a 2-week lead-gen campaign for {product} across LinkedIn, Instagram and YouTube",
         height=100)
     c1, c2, c3 = st.columns(3)
     budget = c1.text_input("Budget (USD, optional)", placeholder="Blank = amount in your request, else $5,000",
@@ -69,6 +100,8 @@ with st.form("campaign"):
 
 if submitted:
     payload = {"request": request, "max_rounds": max_rounds, "research": research}
+    if company:
+        payload["company"] = company
     if budget.strip():
         payload["budget"] = budget.strip()
     if days:
@@ -81,11 +114,11 @@ if submitted:
         st.error(f"Cannot reach the API at {API}: {exc}")
     else:
         if r.status_code == 202:
-            st.session_state["job_id"] = r.json()["id"]
+            st.session_state[job_key] = r.json()["id"]
         else:
             st.error(f"{r.status_code}: {r.json().get('detail', r.text)}")
 
-job_id = st.session_state.get("job_id")
+job_id = st.session_state.get(job_key)
 if not job_id:
     st.stop()
 

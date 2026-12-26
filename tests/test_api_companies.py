@@ -326,6 +326,22 @@ def test_changes_from_another_website_are_refused(client, cedar, corpus):
     assert client.post("/companies", json={"name": "Y"}, headers={"Origin": "http://testserver"}).status_code == 201
 
 
+def test_a_campaign_cannot_be_started_from_another_website(client):
+    """It spends API money. GET stays open, and a program that sends no Origin still works."""
+    zentrova_defaults()
+    body = {"request": DEFAULT_REQUEST, "research": False}
+    for origin in ("https://evil.example", "http://testserver:81", "null"):
+        r = client.post("/campaigns", json=body, headers={"Origin": origin})
+        assert r.status_code == 403 and r.json()["detail"] == "this request cannot be sent from another website"
+        assert client.get("/campaigns", headers={"Origin": origin}).json() == {"campaigns": [], "total": 0}
+    assert client.get("/health").json()["busy"] is False
+    for headers in ({}, {"Origin": "http://testserver"}):
+        r = client.post("/campaigns", json=body, headers=headers)
+        assert r.status_code == 202, r.text
+        until(lambda: client.get("/health").json()["busy"] is False or None)
+    assert client.get("/campaigns").json()["total"] == 2
+
+
 # ---------- ingest ------------------------------------------------------------------------------
 def test_ingest_without_documents_is_422(home):
     calls = []

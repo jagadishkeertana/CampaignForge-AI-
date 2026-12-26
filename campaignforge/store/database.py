@@ -383,14 +383,15 @@ class AppStore:
 
     def interrupt_api_jobs(self) -> int:
         """For an API that has just started: its earlier jobs died with the earlier process. Marks them
-        interrupted, frees the slot and returns how many there were. A run started from the command
+        interrupted (finished now: nobody knows when they stopped), frees the slot and returns how many
+        there were. A run started from the command
         line is left alone, because it may still be going; one that crashed stays "running"."""
         def work(db: sqlite3.Connection) -> int:
             at = self._now()
-            n = db.execute("UPDATE campaigns SET status='interrupted', error=?, updated_at=? "
-                           "WHERE source='api' AND status='running'", (INTERRUPTED_CAMPAIGN, at)).rowcount
-            n += db.execute("UPDATE ingests SET status='interrupted', error=? WHERE status='running'",
-                            (INTERRUPTED_INGEST,)).rowcount
+            n = db.execute("UPDATE campaigns SET status='interrupted', error=?, updated_at=?, finished_at=? "
+                           "WHERE source='api' AND status='running'", (INTERRUPTED_CAMPAIGN, at, at)).rowcount
+            n += db.execute("UPDATE ingests SET status='interrupted', error=?, finished_at=? "
+                            "WHERE status='running'", (INTERRUPTED_INGEST, at)).rowcount
             db.execute("DELETE FROM job_slot")
             return n
         return self._run(work)

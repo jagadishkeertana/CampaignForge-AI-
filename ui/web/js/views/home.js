@@ -1,16 +1,47 @@
 import { arrive, emptyState, h, reducedMotion } from '../dom.js';
-import { bannerUrl, forget, getCampaign, recent } from '../api.js';
-import { STATUS, agentName, count, isRunning, money, scheduleSummary, when } from '../format.js';
+import { bannerUrl, getCampaign, getCampaigns } from '../api.js';
+import { indexNote } from '../companies.js';
+import { STATUS, agentName, companyHref, count, isRunning, money, scheduleSummary, when } from '../format.js';
 import { campaignScore, verdict } from '../evidence.js';
 import { DEFAULT_VIEW, SORTS, STATUS_FILTERS, arrange, isFiltered } from '../listing.js';
 
 const POLL_MS = 2000;                   // as often as a campaign's own page
-const view = { ...DEFAULT_VIEW };       // kept while the page is open, so coming back finds the same list
+const STEP = 50;                        // rows asked for at a time
+const MOST = 200;                       // the most the API lists
+const views = new Map();                // one per company, kept while the page is open, so coming back finds the same list
 
-export function homeView() {
-  const saved = recent();
-  if (!saved.length) return h('div', {}, h('div', { class: 'page-head' }, h('h1', {}, 'Campaigns')), firstRun());
+/** The campaigns of one company, or of the default documents when there is no company. */
+export function homeView(company = null) {
+  const key = company?.id ?? '';
+  if (!views.has(key)) views.set(key, { ...DEFAULT_VIEW });
+  const create = h('a', { class: 'btn', href: companyHref(company?.id, 'new') }, 'New campaign');
+  const body = h('div', {});
+  const page = h('div', {},
+    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Campaigns'), company ? h('p', { class: 'muted' }, company.name) : null),
+      h('div', { class: 'actions' }, company ? h('a', { class: 'btn btn--quiet', href: companyHref(company.id, 'setup') }, 'Documents') : null, create)),
+    indexNote(company), body);
+  const load = async (limit) => {
+    body.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+    body.setAttribute('aria-busy', 'true');
+    try {
+      const { campaigns, total } = await getCampaigns(company?.id, limit);
+      create.hidden = !campaigns.length;        // the first one has its own button below
+      body.replaceChildren(...(campaigns.length ? listing(campaigns, views.get(key), () => page.isConnected) : [firstRun(company)]));
+      if (total > campaigns.length) body.append(older(campaigns.length, total, () => load(limit + STEP)));
+    } catch (error) {
+      body.replaceChildren(h('div', { class: 'note note--error', role: 'alert' }, h('p', {}, error.message),
+        h('button', { class: 'link', type: 'button', onclick: () => load(limit) }, 'Try again')));
+    } finally { body.removeAttribute('aria-busy'); }
+  };
+  load(STEP);
+  return page;
+}
 
+const older = (shown, total, more) => h('div', { class: 'older' }, h('p', { class: 'muted small' }, `The newest ${shown} of ${total} campaigns are listed.`),
+  shown < MOST ? h('button', { class: 'btn btn--quiet', type: 'button', onclick: more }, 'List older campaigns') : null);
+
+/** The search tools and the rows, for the campaigns the API listed. */
+function listing(saved, view, onPage) {
   const list = h('ul', { class: 'campaigns' });
   const result = h('p', { class: 'results muted', role: 'status' });
   const nothing = h('div', { class: 'empty', hidden: true }, h('h2', {}, 'No campaigns match'),
@@ -65,30 +96,17 @@ export function homeView() {
     if (result.textContent !== text) result.textContent = text;
   }
 
-  const page = h('div', {},
-    h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Campaigns'),
-      h('p', { class: 'muted' }, 'Started or opened in this browser.')),
-    h('a', { class: 'btn', href: '#/new' }, 'New campaign')),
-    tools, result, list, nothing);
-
-  const remove = (entry) => {
-    forget(entry.id);
-    entries.splice(entries.indexOf(entry), 1);
-    if (!entries.length) { [tools, result, list, nothing].forEach((el) => el.remove()); page.append(firstRun()); return; }
-    show();
-    search.focus();
-  };
-  entries.forEach((entry, i) => { entry.row = row(saved[i], entry, show, () => remove(entry), () => page.isConnected); });
+  entries.forEach((entry, i) => { entry.row = row(saved[i], entry, show, onPage); });
   show();
-  return page;
+  return [tools, result, list, nothing];
 }
 
-const firstRun = () => emptyState('No campaigns in this browser yet',
+const firstRun = (company) => emptyState(company ? `No campaigns for ${company.name} yet` : 'No campaigns yet',
   'Write one brief and get cited copy, banners and a budget schedule to check.',
-  h('a', { class: 'btn', href: '#/new' }, 'Create your first campaign'));
+  h('a', { class: 'btn', href: companyHref(company?.id, 'new') }, 'Create your first campaign'));
 
 /** One row. A running campaign is asked for again until it ends; its row is redrawn only when something changed. */
-function row(saved, entry, show, remove, onPage) {
+function row(saved, entry, show, onPage) {
   const item = h('li', { class: 'campaign', 'aria-busy': 'true' },
     h('div', { class: 'campaign__thumbs skeleton' }),
     h('div', { class: 'campaign__text' }, h('p', { class: 'campaign__title' }, saved.request), h('p', { class: 'muted' }, 'Loading…')));
@@ -110,7 +128,7 @@ function row(saved, entry, show, remove, onPage) {
   }, (e) => {
     if (shown && e.status !== 404) { again(POLL_MS * 2); return; }      // keep the last answer and keep trying
     Object.assign(entry, { status: null, scoring: 'pending', lowest: null });
-    fill(...missing(saved, e, remove));
+    fill(...missing(saved, e));
   }).finally(() => {
     item.removeAttribute('aria-busy');
     entry.loading = false;
@@ -143,14 +161,10 @@ function full(c, { scoring, lowest }) {
   ];
 }
 
-function missing(saved, error, remove) {
-  const gone = error.status === 404;
+function missing(saved, error) {
   return [
-    h('div', { class: 'campaign__thumbs' }, h('span', { class: 'muted' }, gone ? 'Not loaded' : 'No answer')),
-    h('div', { class: 'campaign__text' }, h('p', { class: 'campaign__title' }, saved.request),
-      h('p', { class: 'muted' }, gone
-        ? ['The API restarted and no longer holds this run. Files: ', h('code', {}, saved.output_dir ?? 'outputs')]
-        : error.message)),
-    gone ? h('button', { class: 'btn btn--quiet', type: 'button', onclick: remove }, 'Remove from list') : '',
+    h('div', { class: 'campaign__thumbs' }, h('span', { class: 'muted' }, 'No answer')),
+    h('div', { class: 'campaign__text' }, h('p', { class: 'campaign__title' }, saved.request), h('p', { class: 'muted' }, error.message)),
+    h('span', { class: `state state--${saved.status}` }, STATUS[saved.status] ?? saved.status),
   ];
 }
